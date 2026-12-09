@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.6.3 — 2026-12-09
+
+- Replace `fido2-rs` and `libfido2-sys` in the Keyring helper (`0.2.2`) with a
+  minimal direct FFI wrapper against system `libfido2`. This removes 27 Cargo
+  dependencies—including `openssl`, `openssl-sys`, `openssl-macros`, `libz-sys`,
+  `bindgen` and `clang-sys`—leaving only symmetric/hash cryptographic crates in
+  `Cargo.lock` and dropping Clang and OpenSSL as direct build prerequisites.
+- Update locked Rust dependencies to resolve RustSec advisories and yanked
+  versions (`serde_json` 1.0.157 for RUSTSEC-2026-0649/-0650/-0659, `serde*`
+  1.0.230 and `pin-project-lite` 0.2.19).
+- Enforce HTTPS and TLS 1.3 (`--proto '=https' --tlsv1.3`) on pinned CI tool
+  downloads, add unit tests for `libfido2` request setup and response checks,
+  and document the NSA PP-26-4956 cryptographic inventory and hardware
+  boundaries in `docs/security-model.md` and `SECURITY.md`.
+
 ## 0.6.2 — 2026-11-08
 
 - Keep primary control-center buttons' accent fill opaque during hover, press
