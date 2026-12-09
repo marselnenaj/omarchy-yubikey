@@ -165,7 +165,7 @@ fn check() -> Result<()> {
 }
 
 /// Find a connected key that recognizes a stored credential without requiring a touch.
-fn enrolled_key(store: &Store) -> Result<(fido2_rs::device::Device, &Entry)> {
+fn enrolled_key(store: &Store) -> Result<(fido::Device, &Entry)> {
     let ids = store.credential_ids();
     let mut last_error = None;
     for (info, dev) in fido::devices()? {
@@ -193,7 +193,7 @@ fn enrolled_key(store: &Store) -> Result<(fido2_rs::device::Device, &Entry)> {
 /// Wait for a key touch, polling `give_up` every 300 ms.
 /// Return `None` if the pending request is cancelled by `give_up`.
 fn decrypt_unless(
-    dev: &fido2_rs::device::Device,
+    dev: &fido::Device,
     entry: &Entry,
     give_up: impl Fn() -> bool + Sync,
 ) -> Result<Option<Zeroizing<Vec<u8>>>> {

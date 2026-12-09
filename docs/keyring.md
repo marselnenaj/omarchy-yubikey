@@ -14,7 +14,7 @@ See [installation](install.md). The steps below are the manual alternative.
 ## Build and install
 
 ```sh
-sudo pacman -S --needed base-devel rust clang pkgconf libfido2 openssl systemd-libs
+sudo pacman -S --needed base-devel rust pkgconf libfido2 systemd-libs
 cargo build --release --locked
 install -d "$HOME/.local/bin"
 install -m 0755 target/release/keyring-unlock "$HOME/.local/bin/"

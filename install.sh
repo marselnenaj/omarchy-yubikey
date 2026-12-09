@@ -215,7 +215,7 @@ fi
 if [[ $use_keyring == yes ]]; then
   printf '%s\n' "$(tr 'The optional Keyring helper is independent of PAM: it still decrypts with touch only, even when PAM requires a PIN.')"
   confirm "$(tr 'Continue with touch-only Keyring enrollment?')" no || { printf '%s\n' "$(tr 'Keyring skipped. Selected PAM/desktop setup is complete.')"; exit 0; }
-  sudo pacman -S --needed base-devel rust clang pkgconf libfido2 openssl systemd-libs gnome-keyring
+  sudo pacman -S --needed base-devel rust pkgconf libfido2 systemd-libs gnome-keyring
   cargo build --manifest-path "$source_root/Cargo.toml" --target-dir "$source_root/target" --release --locked -p keyring-unlock
   mkdir -p -- "$HOME/.local/bin"
   binary="$HOME/.local/bin/keyring-unlock"

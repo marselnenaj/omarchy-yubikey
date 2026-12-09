@@ -1,6 +1,6 @@
 # Security policy
 
-The current release series is **0.5.x**. Fixes are made on `main` and included
+The current release series is **0.6.x**. Fixes are made on `main` and included
 in subsequent releases. Report issues against the latest available version.
 Hardware authentication and session locking also need validation on the target
 environment; see the documented validation scope and security model.
@@ -37,6 +37,11 @@ their versions/checksums need deliberate maintenance as well.
 Version 0.6.0 migrates the helper to zbus 6 and removes the retired zbus 5
 serialization/name dependencies behind RUSTSEC-2026-0370, -0371 and -0372.
 HKDF and SHA-2 are updated together to compatible digest APIs, with legacy
-store decryption and key zeroization checked. No advisory is suppressed.
+store decryption and key zeroization checked. The helper links system `libfido2`
+directly without `fido2-rs`, `libfido2-sys`, `openssl` or `openssl-sys` Cargo
+dependencies, leaving only symmetric/hash crates (`chacha20poly1305`, `hkdf`,
+`sha2`, `getrandom`, `zeroize`) in `Cargo.lock`. See the
+[cryptographic inventory and post-quantum readiness notes](docs/security-model.md#cryptographic-inventory-and-post-quantum-readiness-nsa-pp-26-4956).
+No advisory is suppressed.
 These checks detect known issues and do not replace code review, hardware
 validation or prompt handling of new reports.

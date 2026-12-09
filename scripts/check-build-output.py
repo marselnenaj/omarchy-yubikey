@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Regression check for RUSTSEC-2026-0418 using synthetic environment values.
+"""Check that Cargo build scripts do not leak inherited environment values.
 
-Build only the real locked zlib dependency in a fresh target directory. Check both
-verbose Cargo output and its persisted build-script stdout, without printing
-either stream (which could contain inherited values if the regression returns).
+Build keyring-unlock in a fresh target directory with synthetic canary values
+and inspect both verbose Cargo output and persisted build-script stdout without
+printing either stream. Also confirm the direct system libfido2 link directive.
 """
 import os
 from pathlib import Path
@@ -22,22 +22,25 @@ def main():
     with tempfile.TemporaryDirectory(prefix='omarchy-build-output-') as temporary:
         target = Path(temporary)
         result = subprocess.run(
-            ['cargo', 'build', '--locked', '-vv', '-p', 'libz-sys', '--target-dir', str(target)],
+            ['cargo', 'check', '--locked', '-vv', '-p', 'keyring-unlock', '--target-dir', str(target)],
             cwd=ROOT, env=dict(os.environ, **canaries),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
         )
         if result.returncode:
-            raise SystemExit('zlib regression build failed; captured output was withheld')
-        outputs = list((target / 'debug' / 'build').glob('libz-sys-*/output'))
+            raise SystemExit('keyring-unlock build-output check failed; captured output was withheld')
+        outputs = (
+            list((target / 'debug' / 'build').glob('keyring-unlock-*/output'))
+            + list((target / 'debug' / 'build').glob('keyring-unlock/*/run/stdout'))
+        )
         if not outputs:
-            raise SystemExit('zlib regression build produced no build-script output')
+            raise SystemExit('keyring-unlock check produced no build-script output')
         streams = [result.stdout, *(path.read_bytes() for path in outputs)]
         for value in canaries.values():
             marker = value.split('\n', 1)[0].encode()
             if any(marker in output for output in streams):
                 raise SystemExit('Synthetic environment canary leaked into Cargo build output')
-        if not any(b'cargo:rustc-link-lib=z' in path.read_bytes() for path in outputs):
-            raise SystemExit('The dynamic/system-zlib probe was not exercised')
+        if not any(b'cargo:rustc-link-lib=fido2' in path.read_bytes() for path in outputs):
+            raise SystemExit('The system libfido2 link directive was not emitted')
     print('Build-output regression check passed (verbose log and persisted stdout)')
 
 

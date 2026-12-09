@@ -27,9 +27,6 @@ updates:
           - "sha2"
           - "zeroize"
           - "getrandom"
-          - "openssl*"
-          - "libfido2*"
-          - "fido2*"
   - package-ecosystem: github-actions
     directory: /
     schedule:
