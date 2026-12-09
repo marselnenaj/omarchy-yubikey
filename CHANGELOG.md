@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.6.4 — 2026-12-09
+
+- Update Keyring helper (`0.2.3`) locked Rust dependencies: `zeroize` 1.9.2,
+  `sha2` 0.11.3, and routine maintenance updates including `zbus` 6.6.0,
+  `clap` 4.6.10, `anyhow` 1.0.105 and `rpassword` 7.5.5 (#37, #41, #44).
+
 ## 0.6.3 — 2026-12-09
 
 - Replace `fido2-rs` and `libfido2-sys` in the Keyring helper (`0.2.2`) with a
