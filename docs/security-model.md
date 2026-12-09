@@ -142,3 +142,41 @@ checks applied hashes/modes before writing, protecting later account changes.
 The login-service toggle accepts only a regular unit matching the reviewed
 shipped service. Disable/remove of the setup window does not undo security
 configuration; see [component recovery](control-center.md#recovery-and-removal).
+
+## Cryptographic inventory and post-quantum readiness (NSA PP-26-4956)
+
+This repository does not ship TLS services, certificate authorities, RSA key
+generation or elliptic-curve Rust dependencies. Each component's cryptographic
+posture and external hardware/protocol boundaries are:
+
+- **Rust helper (`keyring-unlock`)**: `Cargo.lock` contains no RSA, elliptic-curve
+  or OpenSSL crates (`fido2-rs`, `libfido2-sys`, `openssl` and `openssl-sys` are
+  not used). Local secret storage uses symmetric cryptography throughout: FIDO2
+  `hmac-secret` (32-byte HMAC-SHA256 output from the security key), HKDF-SHA256
+  and ChaCha20-Poly1305 with 256-bit keys and 96-bit random nonces. The helper
+  links system `libfido2` directly to talk to local USB HID security keys.
+- **FIDO2 / CTAP2 hardware boundary (`libfido2`, `pam_u2f`, YubiKey firmware)**:
+  CTAP2 uses local USB HID ECDH (P-256) for PIN/extension transport and
+  nonresident `ES256` credential handles for universal hardware compatibility.
+  In `keyring-unlock`, the asymmetric credential key is neither stored nor used
+  for confidentiality or signature verification; it only anchors `hmac-secret`.
+  Post-quantum FIDO2/CTAP2 algorithms (ML-KEM / ML-DSA) depend on upstream FIDO
+  Alliance specifications, `libfido2` and YubiKey firmware.
+- **LUKS2 disk unlock (`systemd-cryptenroll`)**: delegates volume encryption to
+  symmetric LUKS2 ciphers unlocked via FIDO2 `hmac-secret`.
+- **OpenSSH resident keys (`scripts/manage-ssh.py`)**: defaults to `ed25519-sk`
+  (with `ecdsa-sk` optional for older keys) and rejects RSA key creation. The
+  managed SSH drop-in does not restrict `KexAlgorithms`, preserving OpenSSH's
+  default post-quantum hybrid key exchange (`mlkem768x25519-sha256` on modern
+  OpenSSH). Post-quantum hardware SSH authentication keys depend on upstream
+  OpenSSH and FIDO2 hardware support.
+- **Optional enrollment sync (`scripts/sync-enrollment.py`)**: signs public PAM
+  credential mappings with `ssh-keygen -Y` for integrity only (no confidentiality
+  or harvest-now-decrypt-later payload); documentation recommends Ed25519 signing
+  keys.
+- **OpenPGP card helper (`scripts/manage-openpgp.py`)**: inspects and imports
+  existing public keys from a connected card via `gpg` without generating RSA or
+  elliptic-curve keys.
+- **CI tool downloads**: GitHub Actions workflows enforce `--proto '=https' --tlsv1.3`
+  with pinned release URLs and verified SHA-256 checksums.
+

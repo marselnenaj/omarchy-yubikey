@@ -127,7 +127,7 @@ GitHub release and is not a security certification.
 On Arch, install build dependencies:
 
 ```sh
-sudo pacman -S --needed base-devel pam openssh rust clang pkgconf libfido2 openssl systemd-libs
+sudo pacman -S --needed base-devel pam openssh rust pkgconf libfido2 systemd-libs
 cargo build --release --locked
 cargo test --workspace --locked
 cargo fmt --all -- --check

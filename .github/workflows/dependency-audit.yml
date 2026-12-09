@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           audit_dir=$(mktemp -d)
           trap 'rm -rf "$audit_dir"' EXIT
-          curl -fsSL https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.22.2/cargo-audit-x86_64-unknown-linux-gnu-v0.22.2.tgz -o "$audit_dir/cargo-audit.tgz"
+          curl --proto '=https' --tlsv1.3 -fsSL https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.22.2/cargo-audit-x86_64-unknown-linux-gnu-v0.22.2.tgz -o "$audit_dir/cargo-audit.tgz"
           printf '%s  %s\n' 'ab28a1bdb54db4d5d8ad5981cf1f959410370b3d28250dbd35f6a44248620e39' "$audit_dir/cargo-audit.tgz" | sha256sum -c -
           tar -xzf "$audit_dir/cargo-audit.tgz" -C "$audit_dir" --strip-components=1 cargo-audit-x86_64-unknown-linux-gnu-v0.22.2/cargo-audit
           # Vulnerabilities fail by default. Also reject unsound/yanked crates;
