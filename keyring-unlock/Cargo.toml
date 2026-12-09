@@ -1,6 +1,6 @@
 [package]
 name = "keyring-unlock"
-version = "0.2.1"
+version = "0.2.2"
 description = "Unlock GNOME Keyring after autologin with a YubiKey touch"
 edition.workspace = true
 license.workspace = true
