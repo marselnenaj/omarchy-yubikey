@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-93c5fd" alt="License: MIT"></a>
-  <a href="docs/control-center.md"><img src="https://img.shields.io/badge/setup_plugin-0.6.4-c5f46b" alt="Setup plugin 0.6.4"></a>
+  <a href="docs/control-center.md"><img src="https://img.shields.io/badge/setup_plugin-0.6.5-c5f46b" alt="Setup plugin 0.6.5"></a>
   <img src="https://img.shields.io/badge/made_for-Omarchy_4-a3e635" alt="Made for Omarchy 4">
   <a href="https://github.com/marselnenaj/omarchy-yubikey/actions/workflows/checks.yml"><img src="https://github.com/marselnenaj/omarchy-yubikey/actions/workflows/checks.yml/badge.svg" alt="Checks"></a>
 </p>
@@ -70,10 +70,10 @@ operations for setup and management. PINs and passwords stay in the terminal.
 
 <p align="center"><img src="preview.png" alt="Omarchy YubiKey control center with synthetic example status." width="100%"></p>
 
-The control center is **0.6.4**, with OpenPGP-card and resident SSH-key management.
+The control center is **0.6.5**, with OpenPGP-card and resident SSH-key management.
 Its interface is in English, German and Brazilian Portuguese, with English
 fallback; the existing authentication components retain their 50-language support.
-The standalone lock/Polkit plugins are 0.3.1 and the Rust helper is 0.2.3.
+The standalone lock/Polkit plugins are 0.3.2 and the Rust helper is 0.2.3.
 
 For terminal-only setup, clone the current source and run `./install.sh`.
 The wizard lets you choose sudo, desktop authentication and optional GNOME Keyring
@@ -155,6 +155,17 @@ authentication and session recovery require separate manual validation.
 - [Security properties, data locations and limitations](docs/security-model.md)
 - [Publication checklist](docs/publication.md)
 - [Contributing](CONTRIBUTING.md) · [Security reporting](SECURITY.md) · [Changelog](CHANGELOG.md)
+
+## Remove
+
+To remove the setup plugin from the shell:
+
+```sh
+omarchy plugin disable yubikey.setup
+omarchy plugin remove yubikey.setup
+```
+
+Removing the plugin does not alter PAM, enrollment data, or the optional Keyring helper. Follow the [rollback instructions](docs/install.md) to undo PAM or helper setup.
 
 ## License and credits
 

@@ -148,13 +148,13 @@ Item {
         implicitWidth: Style.space(40); implicitHeight: Style.space(40)
         radius: Style.cornerRadius
         color: Util.alpha(Commons.Color.accent, 0.13)
-        Text { anchors.centerIn: parent; text: "󰌆"; color: Commons.Color.accent; font { family: Style.font.family; pixelSize: Style.space(23) } }
+        Text { anchors.centerIn: parent; text: "󰌆"; textFormat: Text.PlainText; color: Commons.Color.accent; font { family: Style.font.family; pixelSize: Style.space(23) } }
       }
       Column {
         Layout.fillWidth: true
         spacing: Style.space(3)
         Text { text: "Omarchy YubiKey"; textFormat: Text.PlainText; color: Commons.Color.foreground; font { family: Style.font.family; pixelSize: Style.font.title; bold: true } }
-        Text { text: strings.t("SETUP & MANAGEMENT"); color: Commons.Color.muted; font { family: Style.font.family; pixelSize: Style.font.caption; letterSpacing: 1 } }
+        Text { text: strings.t("SETUP & MANAGEMENT"); textFormat: Text.PlainText; color: Commons.Color.muted; font { family: Style.font.family; pixelSize: Style.font.caption; letterSpacing: 1 } }
       }
       ActionButton { id: refreshButton; text: root.refreshing ? strings.t("Checking…") : strings.t("Refresh"); enabled: !root.refreshing; onClicked: root.refreshRequested() }
       Ui.Button {
@@ -194,8 +194,8 @@ Item {
         Column {
           anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: Style.space(20) }
           spacing: Style.space(8)
-          Text { width: parent.width; text: strings.t("PRIVATE BY DEFAULT"); color: Commons.Color.muted; font { family: Style.font.family; pixelSize: Style.font.caption; letterSpacing: 0.6 } wrapMode: Text.WordWrap }
-          Text { width: parent.width; text: strings.t("No PINs or passwords are collected in this window."); color: Commons.Color.muted; font { family: Style.font.family; pixelSize: Style.font.caption } wrapMode: Text.WordWrap; lineHeight: 1.3 }
+          Text { width: parent.width; text: strings.t("PRIVATE BY DEFAULT"); textFormat: Text.PlainText; color: Commons.Color.muted; font { family: Style.font.family; pixelSize: Style.font.caption; letterSpacing: 0.6 } wrapMode: Text.WordWrap }
+          Text { width: parent.width; text: strings.t("No PINs or passwords are collected in this window."); textFormat: Text.PlainText; color: Commons.Color.muted; font { family: Style.font.family; pixelSize: Style.font.caption } wrapMode: Text.WordWrap; lineHeight: 1.3 }
           Ui.Button { text: strings.t("Help ↗"); focusable: true; fontSize: Style.font.caption; onClicked: root.guideRequested("control-center") }
         }
       }
@@ -266,7 +266,7 @@ Item {
                     RowLayout {
                       required property var modelData
                       width: parent.width
-                      Text { Layout.fillWidth: true; text: modelData.label; color: Commons.Color.foreground; font { family: Style.font.family; pixelSize: Style.font.body } wrapMode: Text.WordWrap }
+                      Text { Layout.fillWidth: true; text: modelData.label; textFormat: Text.PlainText; color: Commons.Color.foreground; font { family: Style.font.family; pixelSize: Style.font.body } wrapMode: Text.WordWrap }
                       Text { text: modelData.value; color: Commons.Color.accent; font { family: Style.font.family; pixelSize: Style.font.body } textFormat: Text.PlainText }
                     }
                   }
@@ -466,9 +466,10 @@ Item {
       Text {
         Layout.fillWidth: true
         text: root.snapshot && !root.snapshot.supported ? strings.t("A compatible Omarchy desktop is required.") : strings.t("Local status · no credential values displayed")
+        textFormat: Text.PlainText
         color: Commons.Color.muted; font { family: Style.font.family; pixelSize: Style.font.caption } wrapMode: Text.WordWrap
       }
-      Text { text: "0.5.2"; color: Commons.Color.muted; font { family: Style.font.family; pixelSize: Style.font.caption } }
+      Text { text: "0.6.5"; textFormat: Text.PlainText; color: Commons.Color.muted; font { family: Style.font.family; pixelSize: Style.font.caption } }
     }
   }
   Item {

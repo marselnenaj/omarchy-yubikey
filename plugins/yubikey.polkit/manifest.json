@@ -2,8 +2,9 @@
   "schemaVersion": 1,
   "id": "yubikey.polkit",
   "name": "YubiKey Polkit Agent",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "author": "marselnenaj",
+  "license": "MIT",
   "description": "Polkit dialog with PIN prompts and explicit password fallback confirmation.",
   "omarchy": {
     "capabilities": [

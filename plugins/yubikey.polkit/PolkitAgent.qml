@@ -178,9 +178,9 @@ Item {
 
   SequentialAnimation {
     id: shakeAnimation
-    NumberAnimation { target: root; property: "shakeOffset"; to: -8; duration: 35; easing.type: Easing.OutQuad }
-    NumberAnimation { target: root; property: "shakeOffset"; to: 8; duration: 50; easing.type: Easing.InOutQuad }
-    NumberAnimation { target: root; property: "shakeOffset"; to: 0; duration: 55; easing.type: Easing.OutQuad }
+    NumberAnimation { target: root; property: "shakeOffset"; to: -8; duration: Style.duration(35); easing.type: Easing.OutQuad }
+    NumberAnimation { target: root; property: "shakeOffset"; to: 8; duration: Style.duration(50); easing.type: Easing.InOutQuad }
+    NumberAnimation { target: root; property: "shakeOffset"; to: 0; duration: Style.duration(55); easing.type: Easing.OutQuad }
   }
   FileView {
     path: "/etc/pam.d/polkit-1"
@@ -291,8 +291,8 @@ Item {
       color: root.background
       borderSpec: root.borderSpec
       padding: root.contentMargin
-      Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-      Behavior on height { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+      Behavior on width { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
+      Behavior on height { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
 
       MouseArea { anchors.fill: parent; onClicked: root.refocus() }
 
@@ -341,10 +341,11 @@ Item {
               color: root.accent
               opacity: 0.10
               SequentialAnimation on opacity {
-                running: root.fido2Square
+                running: root.fido2Square && Style.duration(1600) > 0
                 loops: Animation.Infinite
-                NumberAnimation { to: 0.16; duration: 1600; easing.type: Easing.InOutSine }
-                NumberAnimation { to: 0.08; duration: 1600; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 0.16; duration: Style.duration(1600); easing.type: Easing.InOutSine }
+                NumberAnimation { to: 0.08; duration: Style.duration(1600); easing.type: Easing.InOutSine }
+                onRunningChanged: if (!running) squareHalo.opacity = 0.10
               }
             }
 
@@ -429,7 +430,7 @@ Item {
           id: glyphSlot
           width: Style.space(26)
           height: root.fieldHeight
-          Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+          Behavior on width { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
 
 
           OpticalGlyph {

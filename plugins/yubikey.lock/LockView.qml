@@ -244,6 +244,7 @@ Item {
           id: fingerprintIcon
           objectName: "fingerprintIndicator"
           visible: root.fingerprintConfigured
+          textFormat: Text.PlainText
           text: "󰈷"
           color: Commons.Color.lock.placeholder
           font.family: Style.font.family
@@ -256,6 +257,7 @@ Item {
           id: fido2Icon
           objectName: "fido2Indicator"
           visible: root.fido2Configured
+          textFormat: Text.PlainText
           text: "\udb80\udf06"
           color: Commons.Color.lock.placeholder
           font.family: Style.font.family

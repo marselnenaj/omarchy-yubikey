@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.6.5 — 2026-12-16
+
+- Update `ui/BarWidget.qml` to extend `BarWidget` with explicit vertical and transparent bar support (`root.vertical`, `root.barSize`, `bar: root.bar`) and `PluginBarApi` summon fallback.
+- Enforce `Text.PlainText` across `ui/ControlPanel.qml` and `plugins/yubikey.lock/LockView.qml`, and sync the displayed control-center version string.
+- Respect `Style.duration()` for animations in `plugins/yubikey.polkit/PolkitAgent.qml`.
+- Add `"license": "MIT"` to `plugins/yubikey.lock/manifest.json` and `plugins/yubikey.polkit/manifest.json` (exported as `0.3.2`) and document plugin removal directly in the root `README.md`.
+
 ## 0.6.4 — 2026-12-09
 
 - Update Keyring helper (`0.2.3`) locked Rust dependencies: `zeroize` 1.9.2,

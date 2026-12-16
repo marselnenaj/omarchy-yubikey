@@ -2,8 +2,9 @@
   "schemaVersion": 1,
   "id": "yubikey.lock",
   "name": "YubiKey Lock Screen",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "author": "marselnenaj",
+  "license": "MIT",
   "description": "Session lock with selected key/PIN, password and fingerprint PAM conversations.",
   "omarchy": {
     "capabilities": [
