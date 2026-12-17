@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.6.6 — 2026-12-17
+
+- Harden PAM ancestor-directory trust checks and umask handling in `scripts/configure-pam.py`.
+- Use `O_EXCL | O_NOFOLLOW` atomic temporary files in `keyring-unlock` `store::save()` and harden `systemd/keyring-unlock.service`.
+- Harden `yubikey.lock` and `yubikey.polkit` plugins (exported as `0.3.3`) with safe username matching, fail-closed PAM file handling, and bounded lid checks.
+- Add CI workflow job timeouts and enable GitHub branch protection & secret scanning.
+
 ## 0.6.5 — 2026-12-16
 
 - Update `ui/BarWidget.qml` to extend `BarWidget` with explicit vertical and transparent bar support (`root.vertical`, `root.barSize`, `bar: root.bar`) and `PluginBarApi` summon fallback.
