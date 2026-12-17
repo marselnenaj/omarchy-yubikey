@@ -1,34 +1,56 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
+const {execFileSync} = require('node:child_process');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const LockHelpers = require('../plugins/yubikey.lock/LockHelpers.js');
 
 // Exercise the actual QML service functions without creating a session lock.
-function service() {
+function service(overrides = {}) {
   const source = fs.readFileSync(require.resolve('../plugins/yubikey.lock/Service.qml'), 'utf8');
   const events = [];
   const context = {
+    LockHelpers,
+    FileViewError: {FileNotFound: 2, PermissionDenied: 3},
     lockRequested: true, authMethod: 'key', authenticatingPassword: false,
     fido2Configured: true, fingerprintConfigured: true, fido2Authenticating: true,
+    fido2StatusKnown: true,
+    passwordPamConfigured: true, passwordPamEverLoaded: true,
+    passwordPamPendingMissing: false, passwordPamMissingConfirmed: false,
     enteredPassword: '', failureMessage: '', failedAttempts: 0, pendingPassword: '',
     keyResponseRequired: true, sessionLock: {secure: true},
     PamResult: {Success: 0, Failed: 1},
     Qt: {callLater: fn => fn()},
-    logEvent: () => {}, runWake: () => {}, finishUnlock: () => events.push('unlock'),
+    logEvent: () => {},
+    runWake: () => {},
+    pauseMediaForLock: () => {},
+    armBlankTimer: () => {},
+    queueSessionLock: () => events.push('queue-lock'),
+    refreshBackground: () => {},
+    refreshFingerprintStatus: () => {},
+    refreshFido2Status: () => {},
+    finishUnlock: () => events.push('unlock'),
+    notifyLockDenied: () => events.push('notify-lock-denied'),
+    passwordPamReloadTimer: {
+      restart: () => events.push('pam-reload-restart'),
+      stop: () => events.push('pam-reload-stop'),
+    },
     fingerprintRetryTimer: {stop: () => {}, restart: () => events.push('fingerprint-retry')},
     fido2Pam: {active: true, respond: s => events.push(['key-response', s]), abort: () => events.push('key-abort')},
     passwordPam: {active: false, responseRequired: true, start: () => { events.push('password-start'); context.passwordPam.active = true; return true; }, respond: s => events.push(['password-response', s]), abort: () => {}},
     fingerprintPam: {active: false, abort: () => {}, start: () => true},
+    ...overrides,
   };
   context.root = context;
   vm.createContext(context);
   for (const name of ['resetAuthenticationState', 'submitPassword', 'respondToPasswordPrompt',
-    'chooseMethod', 'startFido2', 'startFingerprint', 'handleFido2Finished', 'handleFingerprintFinished', 'handlePasswordFailure']) {
+    'chooseMethod', 'startFido2', 'startFingerprint', 'handleFido2Finished', 'handleFingerprintFinished',
+    'handlePasswordFailure', 'applyPasswordPamState', 'handlePasswordPamLoaded', 'handlePasswordPamLoadFailed', 'beginLock']) {
     const code = source.match(new RegExp(`  function ${name}\\([^]*?\\n  }`));
     assert.ok(code, `missing service function ${name}`);
     vm.runInContext(code[0].trim(), context);
   }
-  return {context, events};
+  return {context, events, source};
 }
 
 test('PIN responses only reach the key conversation and are cleared', () => {
@@ -63,4 +85,48 @@ test('background fingerprint success cannot unlock the selected key method', () 
   const {context, events} = service();
   context.handleFingerprintFinished(context.PamResult.Success);
   assert.deepEqual(events, []);
+});
+
+test('PAM file load fails closed on transient/permission errors and atomic reloads', () => {
+  const {context, events} = service({
+    lockRequested: false,
+    passwordPamConfigured: false,
+    passwordPamEverLoaded: false,
+  });
+  // Permission/transient read failure at startup must fail closed (allow locking) and schedule retry.
+  context.handlePasswordPamLoadFailed(context.FileViewError.PermissionDenied);
+  assert.equal(context.passwordPamConfigured, true);
+  assert.ok(events.includes('pam-reload-restart'));
+
+  // Successful load records last-known-good state.
+  context.handlePasswordPamLoaded('auth required pam_unix.so\n');
+  assert.equal(context.passwordPamConfigured, true);
+  assert.equal(context.passwordPamEverLoaded, true);
+
+  // A single ENOENT during atomic file replacement preserves last-known-good state and retries.
+  context.handlePasswordPamLoadFailed(context.FileViewError.FileNotFound);
+  assert.equal(context.passwordPamConfigured, true);
+  assert.equal(context.passwordPamPendingMissing, true);
+
+  // A second consecutive ENOENT confirms missing PAM, denies locking, and fires an urgent notification.
+  context.handlePasswordPamLoadFailed(context.FileViewError.FileNotFound);
+  assert.equal(context.passwordPamConfigured, false);
+  assert.equal(context.passwordPamMissingConfirmed, true);
+  assert.equal(context.beginLock(), false);
+  assert.ok(events.includes('notify-lock-denied'));
+});
+
+test('Service.qml uses safe $USER matching, -- for fprintd-list, and valid bash syntax', () => {
+  const source = fs.readFileSync(require.resolve('../plugins/yubikey.lock/Service.qml'), 'utf8');
+  assert.ok(!source.includes('grep -q "^$USER:"'), 'must not interpolate $USER into grep regex');
+  assert.ok(source.includes('ENVIRON[\\"TARGET_USER\\"]'), 'must match exact username field via awk ENVIRON');
+  assert.ok(source.includes('fprintd-list -- \\"$user\\"'), 'must pass -- before username to fprintd-list');
+  assert.ok(source.includes('command: ["id", "-un"]'), 'must resolve canonical username via id -un');
+
+  const bashCmds = [...source.matchAll(/command:\s*\["bash",\s*"-c",\s*"((?:[^"\\]|\\.)*)"/g)];
+  assert.ok(bashCmds.length >= 2, 'expected embedded bash -c commands');
+  for (const match of bashCmds) {
+    const script = JSON.parse(`"${match[1]}"`);
+    execFileSync('bash', ['-n', '-c', script], {stdio: 'pipe'});
+  }
 });

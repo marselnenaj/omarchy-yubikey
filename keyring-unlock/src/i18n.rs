@@ -5,9 +5,10 @@ use std::{env, fs, path::PathBuf, sync::LazyLock};
 include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
 
 macro_rules! tr {
-    ($source:literal $(, $value:expr)* $(,)?) => {
+    ($source:literal $(, $value:expr)* $(,)?) => {{
+        #[allow(clippy::cloned_ref_to_slice_refs)]
         $crate::i18n::text($source, &[$($value.to_string()),*])
-    };
+    }};
 }
 
 static REGISTRY: LazyLock<Value> =

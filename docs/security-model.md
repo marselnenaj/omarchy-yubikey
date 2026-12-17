@@ -55,24 +55,29 @@ using a fresh 12-byte nonce. The credential ID is authenticated as associated
 data. The disk store contains the credential ID, salt, nonce, ciphertext, a label
 and timestamp; the derived encryption key is not saved.
 
-PAM PIN mode does not change the independent helper. The helper requests user presence without user verification during normal
-unlock. Possession of the key and a copied store can be enough to recover the
-saved secret. File encryption is not protection from malicious code already
-running as the same user while the secret is in use, or from root.
+PAM PIN mode does not change the independent helper. By default, the helper
+requests user presence without user verification during login unlock, so
+possession of the key and a copied store can be enough to recover the saved
+secret. An opt-in `keyring-unlock enroll --pin` mode requests FIDO2 user
+verification (PIN) for interactive unlocks. File encryption is not protection
+from malicious code already running as the same user while the secret is in use,
+or from root.
 
-GNOME Keyring receives the recovered password over a **plain Secret Service
-session** on the local user D-Bus, using a GNOME internal API. Password buffers
-and derived keys use zeroizing wrappers in several places; there is no guarantee
-against every copy, swap, core dump, bus observation or desktop compromise.
+GNOME Keyring receives the recovered password over a **DH-encrypted Secret
+Service session** (`dh-ietf1024-sha256-aes128-cbc-pkcs7`) on the local user
+D-Bus, using a GNOME internal API so the master password is not sent in
+plaintext on bus traces. Password buffers and derived keys use zeroizing
+wrappers in several places; there is no guarantee against every copy, swap, core
+dump or same-user desktop compromise.
 
-The helper store uses an atomic temporary-file rename and requests 0700 directory
-and 0600 file modes on creation. Existing directories/files, symlinks and a custom
-store path must still be controlled by the user. Do not point a store into an
-untrusted or shared directory.
+The helper store verifies parent directory ownership and rejects symlink targets
+or directories, writes to a randomly named temporary file with `O_EXCL` and
+`O_NOFOLLOW`, enforces `0600` via `fchmod`, fsyncs and atomically renames into
+place.
 
 ## Desktop limitations
 
-The Polkit UI detects direct module names in one PAM file. It is a presentation
+The Polkit UI inspects active auth module tokens in `/etc/pam.d/polkit-1` (falling back to `/usr/lib/pam.d/polkit-1`). It is a presentation
 hint, not authoritative discovery of the full PAM stack. The lock handles actual
 PAM success/failure separately. Host updates can break QML imports, IPC contracts
 or the lock lifecycle; test password unlock and recovery after updates.

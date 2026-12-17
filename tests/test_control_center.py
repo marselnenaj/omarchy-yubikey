@@ -212,6 +212,9 @@ class ControlTests(unittest.TestCase):
             unit.write_text('unreviewed service')
             with self.assertRaises(ValueError):
                 control.command_plan('keyring-enable')
+            reviewed = (ROOT / 'systemd/keyring-unlock.service').read_text()
+            for directive in ('NoNewPrivileges=yes', 'LockPersonality=yes', 'MemoryDenyWriteExecute=yes', 'RestrictRealtime=yes', 'UMask=0077'):
+                self.assertIn(directive, reviewed)
             unit.write_bytes((ROOT / 'systemd/keyring-unlock.service').read_bytes())
             self.assertEqual(control.command_plan('keyring-enable'), [['systemctl', '--user', 'enable', 'keyring-unlock.service']])
 

@@ -6,6 +6,11 @@ PartOf=graphical-session.target
 [Service]
 Type=oneshot
 ExecStart=%h/.local/bin/keyring-unlock unlock
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+UMask=0077
 
 [Install]
 WantedBy=graphical-session.target

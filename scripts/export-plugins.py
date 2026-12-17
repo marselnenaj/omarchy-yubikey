@@ -8,8 +8,8 @@ import shutil
 
 ROOT = Path(__file__).resolve().parent.parent
 SUITE = 'https://github.com/marselnenaj/omarchy-yubikey'
-FILES = {'lock': ['Service.qml', 'LockView.qml', 'Translations.qml', 'Locale.js'],
-         'polkit': ['PolkitAgent.qml', 'PolkitModel.js', 'Translations.qml', 'Locale.js']}
+FILES = {'lock': ['Service.qml', 'LockView.qml', 'LockHelpers.js', 'Translations.qml', 'Locale.js'],
+         'polkit': ['PolkitAgent.qml', 'KeyPromptPane.qml', 'PolkitModel.js', 'Translations.qml', 'Locale.js']}
 
 
 def export(role, output):
@@ -29,8 +29,12 @@ def export(role, output):
             raise ValueError('Expected a regular plugin source file')
         (destination / filename).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, destination / filename)
-    for filename in ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'SECURITY.md']:
+    for filename in ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'SECURITY.md', '.editorconfig']:
         shutil.copy2(ROOT / filename, destination / filename)
+    (destination / '.gitignore').write_text(
+        '*.bak\n*.bak.*\n*.log\n*.tmp\n*.swp\n*~\n.DS_Store\n.env\n.env.*\n'
+        '__pycache__/\nnode_modules/\n*.key\n*.pem\npassword.json\nfido2\nu2f_keys\n'
+    )
     provenance = {
         'repository': SUITE,
         'ref': tag,
@@ -38,6 +42,13 @@ def export(role, output):
         'sha256': {filename: hashlib.sha256((destination / filename).read_bytes()).hexdigest() for filename in exported},
     }
     (destination / 'SOURCE.json').write_text(json.dumps(provenance, indent=2) + '\n')
+    pam_requirements = (
+        "The lock needs the shell's existing `omarchy-lock-password` PAM service. For key\n"
+        "unlock it also needs `omarchy-lock-fido2` and a central enrollment mapping."
+        if role == 'lock' else
+        "Polkit needs a configured security-key authentication rule in `/etc/pam.d/polkit-1`\n"
+        "(or `/usr/lib/pam.d/polkit-1`) and a central enrollment mapping."
+    )
     details = (
         'A theme-aware session lock with separate FIDO2, password and optional fingerprint PAM flows.\n'
         'Select one method at a time; PIN responses belong only to the key flow.'
@@ -61,9 +72,7 @@ modules and authentication-clone support. The source environment used Omarchy
 4.0.6. Other shell versions are unqualified. This is trusted authentication
 code that runs inside the shell; review it before enabling it.
 
-The lock needs the shell's existing `omarchy-lock-password` PAM service. For key
-unlock it also needs `omarchy-lock-fido2` and a central enrollment mapping.
-Polkit needs the matching key authentication rule in `/etc/pam.d/polkit-1`.
+{pam_requirements}
 [Guided setup and recovery]({SUITE}/blob/{tag}/docs/install.md) configures those
 pieces with backups. Installing this plugin alone does not alter PAM or enroll
 a key, and it does not install the optional Keyring helper.

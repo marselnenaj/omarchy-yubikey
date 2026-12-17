@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -21,6 +21,10 @@ const HKDF_INFO: &[u8] = b"keyring-unlock v1 keyring-password";
 pub struct Store {
     pub version: u32,
     pub entries: Vec<Entry>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -35,6 +39,8 @@ pub struct Entry {
     pub nonce: Vec<u8>,
     #[serde(with = "b64")]
     pub ciphertext: Vec<u8>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub uv: bool,
 }
 
 impl Store {
@@ -75,22 +81,95 @@ pub fn load(path: &Path) -> Result<Store> {
     Ok(store)
 }
 
-/// Save atomically, creating the file with mode 0600 and new directories with mode 0700.
+fn verify_owner_dir(dir: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(dir).with_context(|| tr!("Could not write %1", dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        bail!("Store parent directory must be a real directory, not a symlink");
+    }
+    let euid = unsafe { libc::geteuid() };
+    if meta.uid() != euid {
+        bail!("Store parent directory must be owned by the current user");
+    }
+    if meta.mode() & 0o022 != 0 {
+        bail!("Store parent directory must not be group- or world-writable");
+    }
+    Ok(())
+}
+
+fn random_tmp_path(dir: &Path) -> Result<PathBuf> {
+    let mut raw = [0u8; 16];
+    getrandom::fill(&mut raw).map_err(|e| anyhow::anyhow!(tr!("Could not generate random bytes: %1", e)))?;
+    let mut name = String::with_capacity(10 + raw.len() * 2 + 4);
+    name.push_str(".password.");
+    for byte in raw {
+        use std::fmt::Write as _;
+        let _ = write!(name, "{byte:02x}");
+    }
+    name.push_str(".tmp");
+    Ok(dir.join(name))
+}
+
+/// Save atomically using a randomly named O_EXCL|O_NOFOLLOW temp file with fchmod 0600.
 pub fn save(path: &Path, store: &Store) -> Result<()> {
     let dir = path.parent().context(tr!("Store path has no parent directory"))?;
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let tmp = path.with_extension("json.tmp");
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .with_context(|| tr!("Could not write %1", tmp.display()))?;
-    file.write_all(&serde_json::to_vec_pretty(store)?)?;
-    file.write_all(b"\n")?;
-    file.sync_all()?;
-    fs::rename(&tmp, path)?;
+    if dir.as_os_str().is_empty() {
+        bail!(tr!("Store path has no parent directory"));
+    }
+    if fs::symlink_metadata(dir).is_ok() {
+        verify_owner_dir(dir)?;
+    } else {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        verify_owner_dir(dir)?;
+    }
+    if let Ok(target_meta) = fs::symlink_metadata(path) {
+        if target_meta.file_type().is_symlink() || !target_meta.is_file() {
+            bail!("Store path must be a regular file, not a symlink");
+        }
+    }
+    let payload = serde_json::to_vec_pretty(store)?;
+    let mut tmp = None;
+    let mut file = None;
+    for _ in 0..8 {
+        let candidate = random_tmp_path(dir)?;
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&candidate)
+        {
+            Ok(opened) => {
+                tmp = Some(candidate);
+                file = Some(opened);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| tr!("Could not write %1", candidate.display())),
+        }
+    }
+    let (tmp, mut file) = match (tmp, file) {
+        (Some(t), Some(f)) => (t, f),
+        _ => bail!(tr!("Could not write %1", path.display())),
+    };
+    let write_res: Result<()> = (|| {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(&payload)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err).with_context(|| tr!("Could not write %1", path.display()));
+    }
+    if let Ok(parent_fd) = fs::File::open(dir) {
+        let _ = parent_fd.sync_all();
+    }
     Ok(())
 }
 
@@ -102,7 +181,7 @@ fn cipher(hmac_secret: &[u8]) -> Result<ChaCha20Poly1305> {
     Hkdf::<Sha256>::new(None, hmac_secret)
         .expand(HKDF_INFO, key.as_mut())
         .map_err(|_| anyhow::anyhow!(tr!("HKDF key derivation failed")))?;
-    Ok(ChaCha20Poly1305::new(Key::from_slice(key.as_ref())))
+    Ok(ChaCha20Poly1305::new(&Key::from(*key)))
 }
 
 /// Encrypt the password, binding the credential ID as authenticated associated data.
@@ -110,17 +189,19 @@ pub fn seal(hmac_secret: &[u8], credential_id: &[u8], password: &[u8]) -> Result
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!(tr!("Could not generate random bytes: %1", e)))?;
     let ciphertext = cipher(hmac_secret)?
-        .encrypt(Nonce::from_slice(&nonce), Payload { msg: password, aad: credential_id })
+        .encrypt(&Nonce::from(nonce), Payload { msg: password, aad: credential_id })
         .map_err(|_| anyhow::anyhow!(tr!("Password encryption failed")))?;
     Ok((nonce.to_vec(), ciphertext))
 }
 
 pub fn open(entry: &Entry, hmac_secret: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    if entry.nonce.len() != 12 {
-        bail!(tr!("Entry '%1': invalid nonce length", entry.label));
-    }
+    let nonce: [u8; 12] = entry
+        .nonce
+        .as_slice()
+        .try_into()
+        .map_err(|_| anyhow::anyhow!(tr!("Entry '%1': invalid nonce length", entry.label)))?;
     let password = cipher(hmac_secret)?
-        .decrypt(Nonce::from_slice(&entry.nonce), Payload { msg: &entry.ciphertext, aad: &entry.credential_id })
+        .decrypt(&Nonce::from(nonce), Payload { msg: &entry.ciphertext, aad: &entry.credential_id })
         .map_err(|_| anyhow::anyhow!(tr!("Could not decrypt password (wrong key or modified enrollment store)")))?;
     Ok(Zeroizing::new(password))
 }
@@ -188,6 +269,7 @@ mod tests {
             salt: vec![7; 32],
             nonce,
             ciphertext,
+            uv: false,
         }
     }
 
@@ -228,5 +310,36 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(mode & 0o777, 0o600);
         assert_eq!(open(&loaded.entries[0], &[3; 32]).unwrap().as_slice(), b"654321");
+    }
+
+    #[test]
+    fn save_ignores_predictable_tmp_symlink_and_rejects_symlink_dir_and_target() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("keyring-unlock-sec-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).unwrap();
+        let victim = dir.join("victim");
+        fs::write(&victim, b"untouched").unwrap();
+        let predictable = dir.join("password.json.tmp");
+        symlink(&victim, &predictable).unwrap();
+
+        let path = dir.join("password.json");
+        let mut store = Store::new();
+        let mut e = entry(&[4; 32], b"cred", b"secret-pw");
+        e.uv = true;
+        store.entries.push(e);
+        save(&path, &store).unwrap();
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+        assert!(load(&path).unwrap().entries[0].uv);
+
+        let link_target = dir.join("link.json");
+        symlink(&victim, &link_target).unwrap();
+        assert!(save(&link_target, &store).is_err());
+
+        let link_dir = dir.join("linkdir");
+        symlink(&dir, &link_dir).unwrap();
+        assert!(save(&link_dir.join("password.json"), &store).is_err());
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

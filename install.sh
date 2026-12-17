@@ -134,6 +134,7 @@ if [[ ${#services[@]} != 0 ]]; then
     bash "$source_root/scripts/build-pam-gate.sh" "$enroll_dir/pam_omarchy_fallback.so"
     pam_options+=(--fallback-module "$enroll_dir/pam_omarchy_fallback.so")
   fi
+  old_umask=$(umask)
   umask 077
   pause 'Plug in only the key to enroll; enter its PIN if requested and touch when it blinks. PIN mode needs a PIN already set on the key.'
   pamu2fcfg "${enrollment_options[@]}" -u "$(id -un)" -o pam://omarchy -i pam://omarchy > "$enrollment"
@@ -141,6 +142,7 @@ if [[ ${#services[@]} != 0 ]]; then
     pause 'Unplug the previous key and plug in only the backup key.'
     pamu2fcfg "${enrollment_options[@]}" -n -o pam://omarchy -i pam://omarchy >> "$enrollment"
   done
+  umask "$old_umask"
   # Save these opaque references to identify registrations during later removal.
   python3 - "$enrollment" "$(id -un)" <<'PYREF'
 import hashlib

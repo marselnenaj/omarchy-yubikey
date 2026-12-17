@@ -50,6 +50,9 @@ enum Cmd {
         /// Read the password from the first line of stdin instead of prompting
         #[arg(long)]
         password_stdin: bool,
+        /// Require FIDO2 PIN/user verification as well as touch when decrypting
+        #[arg(long)]
+        pin: bool,
     },
     /// Copy items into the default keyring, then delete the source keyrings
     Merge,
@@ -85,7 +88,7 @@ fn main() {
     fido::init();
     let result = match cli.command.unwrap_or(Cmd::Unlock) {
         Cmd::Unlock => unlock(),
-        Cmd::Enroll { add, label, password_stdin } => enroll(add, label, password_stdin),
+        Cmd::Enroll { add, label, password_stdin, pin } => enroll(add, label, password_stdin, pin),
         Cmd::Merge => merge(),
         Cmd::Check => check(),
         Cmd::Status => status(),
@@ -114,9 +117,21 @@ fn unlock() -> Result<()> {
         }
     };
 
+    let pin = if entry.uv {
+        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            eprintln!("PIN-protected keyring entry requires an interactive terminal; use the normal password prompt");
+            return Ok(());
+        }
+        Some(Zeroizing::new(rpassword::prompt_password(tr!("Enter the key's FIDO2 PIN (not the keyring password): "))?))
+    } else {
+        None
+    };
+
     let toast = notify(&tr!("Touch your YubiKey"), &tr!("to unlock GNOME Keyring"), "normal", 30_000);
     // Cancel the pending key touch if the user unlocks the keyring through the password prompt.
-    let password = decrypt_unless(&dev, entry, || keyring.locked(&default).map_or(false, |locked| !locked));
+    let password = decrypt_unless(&dev, entry, pin.as_deref().map(String::as_str), || {
+        keyring.locked(&default).is_ok_and(|locked| !locked)
+    });
     if let Some(id) = toast {
         close_notification(id);
     }
@@ -157,8 +172,19 @@ fn unlock() -> Result<()> {
 fn check() -> Result<()> {
     let store = store::load(&store::path()?)?;
     let (dev, entry) = enrolled_key(&store)?;
+    let pin = if entry.uv {
+        Some(Zeroizing::new(rpassword::prompt_password(tr!("Enter the key's FIDO2 PIN (not the keyring password): "))?))
+    } else {
+        None
+    };
     eprintln!("{}", tr!("Touch your YubiKey..."));
-    let secret = fido::hmac_secret(&dev, &entry.credential_id, &entry.salt)?;
+    let secret = fido::hmac_secret_with_uv(
+        &dev,
+        &entry.credential_id,
+        &entry.salt,
+        entry.uv,
+        pin.as_deref().map(String::as_str),
+    )?;
     let password = store::open(entry, &secret)?;
     println!("{}", tr!("OK: Decrypted a %1-byte password; no keyrings were unlocked.", password.len()));
     Ok(())
@@ -195,6 +221,7 @@ fn enrolled_key(store: &Store) -> Result<(fido::Device, &Entry)> {
 fn decrypt_unless(
     dev: &fido::Device,
     entry: &Entry,
+    pin: Option<&str>,
     give_up: impl Fn() -> bool + Sync,
 ) -> Result<Option<Zeroizing<Vec<u8>>>> {
     let cancel = fido::Cancel::new(dev);
@@ -202,26 +229,26 @@ fn decrypt_unless(
     let gave_up = AtomicBool::new(false);
     let secret = std::thread::scope(|s| {
         s.spawn(|| {
-            while waiting.load(Ordering::Relaxed) {
+            while waiting.load(Ordering::Acquire) {
                 sleep(Duration::from_millis(300));
-                if waiting.load(Ordering::Relaxed) && give_up() {
-                    gave_up.store(true, Ordering::Relaxed);
+                if waiting.load(Ordering::Acquire) && give_up() {
+                    gave_up.store(true, Ordering::Release);
                     cancel.cancel();
                     return;
                 }
             }
         });
-        let secret = fido::hmac_secret(dev, &entry.credential_id, &entry.salt);
-        waiting.store(false, Ordering::Relaxed);
+        let secret = fido::hmac_secret_with_uv(dev, &entry.credential_id, &entry.salt, entry.uv, pin);
+        waiting.store(false, Ordering::Release);
         secret
     });
-    if gave_up.load(Ordering::Relaxed) {
+    if gave_up.load(Ordering::Acquire) {
         return Ok(None);
     }
     Ok(Some(store::open(entry, &secret?)?))
 }
 
-fn enroll(add: bool, label: Option<String>, password_stdin: bool) -> Result<()> {
+fn enroll(add: bool, label: Option<String>, password_stdin: bool, require_pin: bool) -> Result<()> {
     let path = store::path()?;
     let mut store = if add { store::load(&path)? } else { Store::new() };
     let password = read_password(password_stdin)?;
@@ -236,7 +263,7 @@ fn enroll(add: bool, label: Option<String>, password_stdin: bool) -> Result<()> 
     ))?;
     eprintln!("{}", tr!("Password verified; keyring '%1' is unlocked", default.label));
 
-    let entries = seal_for_keys(&store, add, label.as_deref(), password.as_bytes())?;
+    let entries = seal_for_keys(&store, add, label.as_deref(), password.as_bytes(), require_pin)?;
     let added = entries.len();
     store.entries.extend(entries);
     if added == 0 {
@@ -249,7 +276,13 @@ fn enroll(add: bool, label: Option<String>, password_stdin: bool) -> Result<()> 
 
 /// Encrypt the password for each connected key, requiring two touches per key.
 /// When `skip_known` is set, skip keys already enrolled in `store`.
-fn seal_for_keys(store: &Store, skip_known: bool, label: Option<&str>, password: &[u8]) -> Result<Vec<Entry>> {
+fn seal_for_keys(
+    store: &Store,
+    skip_known: bool,
+    label: Option<&str>,
+    password: &[u8],
+    require_pin: bool,
+) -> Result<Vec<Entry>> {
     let devices = fido::devices()?;
     if devices.is_empty() {
         bail!(tr!("No FIDO2 key is connected"));
@@ -265,28 +298,52 @@ fn seal_for_keys(store: &Store, skip_known: bool, label: Option<&str>, password:
             eprintln!("{}", tr!("%1: already enrolled; skipping", name));
             continue;
         }
+        let mut key_pin: Option<Zeroizing<String>> = if require_pin {
+            Some(Zeroizing::new(rpassword::prompt_password(tr!(
+                "Enter the key's FIDO2 PIN (not the keyring password): "
+            ))?))
+        } else {
+            None
+        };
         eprintln!("{}", tr!("%1: touch the security key (1/2)...", name));
-        let credential_id = match fido::make_credential(dev, None) {
+        let credential_id = match fido::make_credential(dev, key_pin.as_deref().map(String::as_str)) {
             Ok(id) => id,
-            Err(e) if fido::needs_pin(&e) => {
-                let key_pin = Zeroizing::new(rpassword::prompt_password(&tr!(
+            Err(e) if fido::needs_pin(&e) && key_pin.is_none() => {
+                let prompted = Zeroizing::new(rpassword::prompt_password(tr!(
                     "Enter the key's FIDO2 PIN (not the keyring password): "
                 ))?);
                 eprintln!("{}", tr!("%1: touch the security key (1/2)...", name));
-                fido::make_credential(dev, Some(&key_pin)).map_err(|e| anyhow::anyhow!(fido::describe(&e)))?
+                let id =
+                    fido::make_credential(dev, Some(&prompted)).map_err(|e| anyhow::anyhow!(fido::describe(&e)))?;
+                key_pin = Some(prompted);
+                id
             }
             Err(e) => bail!("{name}: {}", fido::describe(&e)),
         };
         eprintln!("{}", tr!("%1: touch the security key again (2/2)...", name));
         let salt = fido::random::<32>().to_vec();
-        let secret = fido::hmac_secret(dev, &credential_id, &salt)?;
+        let secret = fido::hmac_secret_with_uv(
+            dev,
+            &credential_id,
+            &salt,
+            require_pin,
+            if require_pin { key_pin.as_deref().map(String::as_str) } else { None },
+        )?;
         let (nonce, ciphertext) = store::seal(&secret, &credential_id, password)?;
         let label = match (label, n) {
             (Some(label), 0) => label.to_string(),
             (Some(label), n) => format!("{label} {}", n + 1),
             (None, _) => name.clone(),
         };
-        entries.push(Entry { label, created: created.clone(), credential_id, salt, nonce, ciphertext });
+        entries.push(Entry {
+            label,
+            created: created.clone(),
+            credential_id,
+            salt,
+            nonce,
+            ciphertext,
+            uv: require_pin,
+        });
         eprintln!("{}", tr!("%1: enrolled", name));
     }
     Ok(entries)
@@ -391,8 +448,8 @@ fn read_password(from_stdin: bool) -> Result<Zeroizing<String>> {
         std::io::stdin().lock().read_line(&mut line)?;
         Zeroizing::new(line.trim_end_matches(['\r', '\n']).to_string())
     } else {
-        let first = Zeroizing::new(rpassword::prompt_password(&tr!("Keyring password: "))?);
-        let second = Zeroizing::new(rpassword::prompt_password(&tr!("Confirm password: "))?);
+        let first = Zeroizing::new(rpassword::prompt_password(tr!("Keyring password: "))?);
+        let second = Zeroizing::new(rpassword::prompt_password(tr!("Confirm password: "))?);
         if *first != *second {
             bail!(tr!("Passwords do not match"));
         }

@@ -99,6 +99,7 @@ mod sys {
         pub fn fido_assert_set_clientdata_hash(assert: *mut fido_assert_t, ptr: *const u8, len: usize) -> c_int;
         pub fn fido_assert_allow_cred(assert: *mut fido_assert_t, ptr: *const u8, len: usize) -> c_int;
         pub fn fido_assert_set_up(assert: *mut fido_assert_t, up: fido_opt_t) -> c_int;
+        pub fn fido_assert_set_uv(assert: *mut fido_assert_t, uv: fido_opt_t) -> c_int;
         pub fn fido_assert_set_extensions(assert: *mut fido_assert_t, flags: c_int) -> c_int;
         pub fn fido_assert_set_hmac_salt(assert: *mut fido_assert_t, ptr: *const u8, len: usize) -> c_int;
         pub fn fido_assert_count(assert: *const fido_assert_t) -> usize;
@@ -459,7 +460,12 @@ pub fn probe(dev: &Device, credential_ids: &[&[u8]]) -> Result<Option<Vec<u8>>> 
     }
 }
 
-fn build_hmac_assert(cdh: &[u8; 32], credential_id: &[u8], salt: &[u8]) -> std::result::Result<Assert, FidoError> {
+fn build_hmac_assert_with_uv(
+    cdh: &[u8; 32],
+    credential_id: &[u8],
+    salt: &[u8],
+    uv: bool,
+) -> std::result::Result<Assert, FidoError> {
     let assert = Assert::new()?;
     let rp_id = CString::new(RP_ID).map_err(|_| FidoError::InvalidInput)?;
     unsafe {
@@ -467,10 +473,18 @@ fn build_hmac_assert(cdh: &[u8; 32], credential_id: &[u8], salt: &[u8]) -> std::
         check(sys::fido_assert_set_clientdata_hash(assert.as_ptr(), cdh.as_ptr(), cdh.len()))?;
         check(sys::fido_assert_allow_cred(assert.as_ptr(), credential_id.as_ptr(), credential_id.len()))?;
         check(sys::fido_assert_set_up(assert.as_ptr(), sys::fido_opt_t::True))?;
+        if uv {
+            check(sys::fido_assert_set_uv(assert.as_ptr(), sys::fido_opt_t::True))?;
+        }
         check(sys::fido_assert_set_extensions(assert.as_ptr(), sys::FIDO_EXT_HMAC_SECRET))?;
         check(sys::fido_assert_set_hmac_salt(assert.as_ptr(), salt.as_ptr(), salt.len()))?;
     }
     Ok(assert)
+}
+
+#[cfg(test)]
+fn build_hmac_assert(cdh: &[u8; 32], credential_id: &[u8], salt: &[u8]) -> std::result::Result<Assert, FidoError> {
+    build_hmac_assert_with_uv(cdh, credential_id, salt, false)
 }
 
 fn extract_hmac_secret(assert: &Assert) -> Result<Zeroizing<Vec<u8>>> {
@@ -489,11 +503,19 @@ fn extract_hmac_secret(assert: &Assert) -> Result<Zeroizing<Vec<u8>>> {
     }
 }
 
-/// Retrieve hmac-secret for `salt` with a key touch and no FIDO2 PIN.
-/// Do not request user verification, so enrollment and unlock derive the same secret.
-pub fn hmac_secret(dev: &Device, credential_id: &[u8], salt: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    let assert = build_hmac_assert(&random::<32>(), credential_id, salt).map_err(fido_error)?;
-    check(unsafe { sys::fido_dev_get_assert(dev.ptr.as_ptr(), assert.as_ptr(), ptr::null()) }).map_err(|e| {
+/// Retrieve hmac-secret for `salt`. When `uv` is true, require FIDO2 user
+/// verification (PIN/biometric) so enrollment and unlock share the UV secret.
+pub fn hmac_secret_with_uv(
+    dev: &Device,
+    credential_id: &[u8],
+    salt: &[u8],
+    uv: bool,
+    pin: Option<&str>,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let assert = build_hmac_assert_with_uv(&random::<32>(), credential_id, salt, uv).map_err(fido_error)?;
+    let pin_buf = pin.map(pin_cstr).transpose().map_err(fido_error)?;
+    let pin_ptr = pin_buf.as_ref().map_or(ptr::null(), |b| b.as_ptr().cast::<c_char>());
+    check(unsafe { sys::fido_dev_get_assert(dev.ptr.as_ptr(), assert.as_ptr(), pin_ptr) }).map_err(|e| {
         if not_touched(&e) {
             anyhow::Error::new(NotTouched)
         } else {
@@ -544,7 +566,7 @@ mod tests {
     #[test]
     fn rejects_interior_nul_in_pin() {
         assert_eq!(pin_cstr("1234").unwrap().as_slice(), b"1234\0");
-        assert_eq!(pin_cstr("12\034").unwrap_err(), FidoError::InvalidInput);
+        assert_eq!(pin_cstr("12\x0034").unwrap_err(), FidoError::InvalidInput);
     }
 
     #[test]
@@ -598,5 +620,12 @@ mod tests {
             assert!(check(fido_assert_set_hmac_secret(assert.as_ptr(), 0, valid.as_ptr(), valid.len())).is_ok());
         }
         assert_eq!(extract_hmac_secret(&assert).unwrap().as_slice(), &valid);
+
+        let uv_assert = build_hmac_assert_with_uv(&[4; 32], b"cred-id", &[5; 32], true).unwrap();
+        unsafe {
+            assert!(check(fido_assert_set_count(uv_assert.as_ptr(), 1)).is_ok());
+            assert!(check(fido_assert_set_hmac_secret(uv_assert.as_ptr(), 0, valid.as_ptr(), valid.len())).is_ok());
+        }
+        assert_eq!(extract_hmac_secret(&uv_assert).unwrap().as_slice(), &valid);
     }
 }

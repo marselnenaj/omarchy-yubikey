@@ -468,6 +468,7 @@ dependencies = [
  "clap",
  "getrandom",
  "hkdf",
+ "libc",
  "rpassword",
  "serde",
  "serde_json",

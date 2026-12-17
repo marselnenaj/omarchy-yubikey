@@ -5,7 +5,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
 };
 
@@ -31,6 +31,7 @@ struct State {
     closes: Arc<AtomicUsize>,
     added: Arc<AtomicBool>,
     deleted: Arc<AtomicBool>,
+    cipher: Arc<Mutex<Option<SessionCipher>>>,
 }
 
 struct Service(State);
@@ -45,14 +46,19 @@ impl Service {
         vec![path(COLLECTION_PATH)]
     }
     fn open_session(&self, algorithm: &str, input: Variant<'_>) -> (OwnedVariant, OwnedObjectPath) {
-        assert_eq!(algorithm, "plain");
-        assert_eq!(<&str>::try_from(&input).unwrap(), "");
-        (Variant::from("").try_into().unwrap(), path(SESSION_PATH))
+        assert_eq!(algorithm, crypto::ALGORITHM);
+        let client_pub = <Vec<u8>>::try_from(input).unwrap();
+        let server_dh = DhKeyPair::generate().unwrap();
+        let cipher = server_dh.derive_cipher(&client_pub).unwrap();
+        *self.0.cipher.lock().unwrap() = Some(cipher);
+        (Variant::from(server_dh.public_bytes().to_vec()).try_into().unwrap(), path(SESSION_PATH))
     }
     fn get_secrets(&self, items: Vec<OwnedObjectPath>, session: OwnedObjectPath) -> HashMap<OwnedObjectPath, Secret> {
         assert_eq!(items, vec![path(ITEM_PATH)]);
         assert_eq!(session, path(SESSION_PATH));
-        HashMap::from([(path(ITEM_PATH), (session, vec![], b"synthetic secret".to_vec(), "text/plain".into()))])
+        let guard = self.0.cipher.lock().unwrap();
+        let (iv, ct) = guard.as_ref().unwrap().encrypt(b"synthetic secret").unwrap();
+        HashMap::from([(path(ITEM_PATH), (session, iv, ct, "text/plain".into()))])
     }
     fn lock(&self, objects: Vec<OwnedObjectPath>) -> (Vec<OwnedObjectPath>, OwnedObjectPath) {
         self.0.unlocked.store(false, Ordering::SeqCst);
@@ -74,9 +80,12 @@ impl Gnome {
     fn unlock_with_master_password(&self, collection: OwnedObjectPath, secret: Secret) -> zbus::fdo::Result<()> {
         assert_eq!(collection, path(COLLECTION_PATH));
         assert_eq!(secret.0, path(SESSION_PATH));
-        assert!(secret.1.is_empty());
+        assert_eq!(secret.1.len(), 16);
+        assert_ne!(secret.2, b"synthetic password", "password must be encrypted on the bus");
         assert_eq!(secret.3, "text/plain");
-        if secret.2 != b"synthetic password" {
+        let guard = self.0.cipher.lock().unwrap();
+        let plain = guard.as_ref().unwrap().decrypt(&secret.1, &secret.2).unwrap();
+        if plain.as_slice() != b"synthetic password" {
             return Err(zbus::fdo::Error::AccessDenied("Wrong synthetic password".into()));
         }
         self.0.unlocked.store(true, Ordering::SeqCst);
@@ -112,7 +121,11 @@ impl MockCollection {
         assert_eq!(properties.len(), 2);
         assert!(!replace);
         assert_eq!(secret.0, path(SESSION_PATH));
-        assert_eq!(secret.2, b"synthetic secret");
+        assert_eq!(secret.1.len(), 16);
+        assert_ne!(secret.2, b"synthetic secret", "item secret must be encrypted on the bus");
+        let guard = self.0.cipher.lock().unwrap();
+        let plain = guard.as_ref().unwrap().decrypt(&secret.1, &secret.2).unwrap();
+        assert_eq!(plain.as_slice(), b"synthetic secret");
         self.0.added.store(true, Ordering::SeqCst);
         (path(ITEM_PATH), path("/"))
     }

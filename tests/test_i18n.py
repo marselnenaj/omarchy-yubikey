@@ -65,6 +65,15 @@ class TranslationTests(unittest.TestCase):
                     self.assertIn('i18n/' + code + '.json', provenance['sha256'])
                 for filename, digest in provenance['sha256'].items():
                     self.assertEqual(hashlib.sha256((exported / filename).read_bytes()).hexdigest(), digest)
+                self.assertTrue((exported / '.gitignore').is_file())
+                self.assertTrue((exported / '.editorconfig').is_file())
+                readme = (exported / 'README.md').read_text()
+                if role == 'polkit':
+                    self.assertNotIn('omarchy-lock-password', readme)
+                    self.assertIn('/etc/pam.d/polkit-1', readme)
+                else:
+                    self.assertIn('omarchy-lock-password', readme)
+                    self.assertNotIn('/etc/pam.d/polkit-1', readme)
 
     def test_regional_codes_and_unsafe_values(self):
         for value, expected in [('de_AT.UTF-8', 'de'), ('pt_BR.UTF-8', 'pt-BR'),

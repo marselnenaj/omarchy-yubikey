@@ -42,6 +42,8 @@ Item {
   property bool fingerprintConfigured: false
   // pam_u2f appears in the polkit PAM stack (a FIDO2 key is registered).
   property bool fido2Configured: false
+  property string etcPamConfig: ""
+  property string usrPamConfig: ""
   // Lid shut right now — the reader is physically unreachable, so we fall back
   // to the password even when a sensor is enrolled. Refreshed per request.
   property bool laptopClosed: false
@@ -68,13 +70,17 @@ Item {
     return PolkitModel.authorizationLabel(message || strings.t("Authentication is needed..."), function(source, values) { return strings.t(source, values) })
   }
 
-  function loadPamConfig(raw) {
-    fingerprintConfigured = PolkitModel.fingerprintConfiguredFromPamConfig(raw)
-    fido2Configured = PolkitModel.fido2ConfiguredFromPamConfig(raw)
+  function refreshPamConfig() {
+    var effective = PolkitModel.selectPamConfig(etcPamConfig, usrPamConfig)
+    fingerprintConfigured = PolkitModel.fingerprintConfiguredFromPamConfig(effective)
+    fido2Configured = PolkitModel.fido2ConfiguredFromPamConfig(effective)
   }
 
   function refreshLidState() {
-    if (!laptopClosedProc.running) laptopClosedProc.running = true
+    if (!laptopClosedProc.running) {
+      laptopClosedTimeout.restart()
+      laptopClosedProc.running = true
+    }
   }
 
   function resetSnapshot() {
@@ -183,19 +189,44 @@ Item {
     NumberAnimation { target: root; property: "shakeOffset"; to: 0; duration: Style.duration(55); easing.type: Easing.OutQuad }
   }
   FileView {
+    id: etcPamFile
     path: "/etc/pam.d/polkit-1"
     watchChanges: true
     printErrors: false
-    onLoaded: root.loadPamConfig(text())
-    onLoadFailed: { root.fingerprintConfigured = false; root.fido2Configured = false }
+    onLoaded: { root.etcPamConfig = text(); root.refreshPamConfig() }
+    onLoadFailed: { root.etcPamConfig = ""; root.refreshPamConfig() }
     onFileChanged: reload()
+  }
+
+  FileView {
+    id: usrPamFile
+    path: "/usr/lib/pam.d/polkit-1"
+    watchChanges: true
+    printErrors: false
+    onLoaded: { root.usrPamConfig = text(); root.refreshPamConfig() }
+    onLoadFailed: { root.usrPamConfig = ""; root.refreshPamConfig() }
+    onFileChanged: reload()
+  }
+
+  Timer {
+    id: laptopClosedTimeout
+    interval: 1500
+    repeat: false
+    onTriggered: {
+      if (laptopClosedProc.running) {
+        laptopClosedProc.running = false
+        root.laptopClosed = false
+      }
+    }
   }
 
   Process {
     id: laptopClosedProc
-    command: ["bash", "-c", "omarchy-hw-laptop-closed && echo closed || echo open"]
-    stdout: StdioCollector { id: laptopClosedOut; waitForEnd: true }
-    onExited: root.laptopClosed = String(laptopClosedOut.text || "").trim() === "closed"
+    command: ["omarchy-hw-laptop-closed"]
+    onExited: function(exitCode) {
+      laptopClosedTimeout.stop()
+      root.laptopClosed = exitCode === 0
+    }
   }
 
   PolkitAgent {
@@ -313,95 +344,17 @@ Item {
         }
       }
 
-      // Square key pane: glyph in the middle, rotating accent arc and a pulse
-      // ring around it, the two-line hint underneath.
-      Item {
+      Local.KeyPromptPane {
         id: keyPane
         anchors.fill: parent
         visible: root.fido2Square
-        readonly property int glyphBox: Math.round(root.squareSize * 0.42)
-
-        Column {
-          anchors.centerIn: parent
-          spacing: Style.space(10)
-
-          Item {
-            id: keyStage
-            width: keyPane.glyphBox
-            height: keyPane.glyphBox
-            anchors.horizontalCenter: parent.horizontalCenter
-
-            // Soft disc behind the glyph with a slow, barely-there pulse.
-            Rectangle {
-              id: squareHalo
-              anchors.centerIn: parent
-              width: parent.width * 0.74
-              height: width
-              radius: width / 2
-              color: root.accent
-              opacity: 0.10
-              SequentialAnimation on opacity {
-                running: root.fido2Square && Style.duration(1600) > 0
-                loops: Animation.Infinite
-                NumberAnimation { to: 0.16; duration: Style.duration(1600); easing.type: Easing.InOutSine }
-                NumberAnimation { to: 0.08; duration: Style.duration(1600); easing.type: Easing.InOutSine }
-                onRunningChanged: if (!running) squareHalo.opacity = 0.10
-              }
-            }
-
-            // Thin static ring framing the disc.
-            Rectangle {
-              anchors.centerIn: parent
-              width: parent.width * 0.92
-              height: width
-              radius: width / 2
-              color: "transparent"
-              border.width: Math.max(1, Style.space(1))
-              border.color: root.accent
-              opacity: 0.35
-            }
-
-
-
-            OpticalGlyph {
-              id: squareGlyph
-              anchors.centerIn: parent
-              width: Math.round(keyPane.glyphBox * 0.5)
-              height: width
-              text: "\udb80\udf06"
-              color: root.accent
-              fontFamily: root.fontFamily
-              fontSize: Math.round(keyPane.glyphBox * 0.42)
-            }
-          }
-
-          Text {
-            textFormat: Text.PlainText
-            anchors.horizontalCenter: parent.horizontalCenter
-            text: strings.t("Touch your security key")
-            width: root.squareSize - root.contentMargin * 2
-            wrapMode: Text.WordWrap
-            horizontalAlignment: Text.AlignHCenter
-            color: root.foreground
-            opacity: 0.92
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.heading
-            font.weight: Font.DemiBold
-          }
-
-          Text {
-            textFormat: Text.PlainText
-            anchors.horizontalCenter: parent.horizontalCenter
-            text: strings.t("Password available if the security key fails")
-            width: root.squareSize - root.contentMargin * 2
-            wrapMode: Text.WordWrap
-            horizontalAlignment: Text.AlignHCenter
-            color: root.foreground
-            opacity: 0.42
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-          }
-        }
+        active: root.fido2Square
+        strings: strings
+        squareSize: root.squareSize
+        contentMargin: root.contentMargin
+        accent: root.accent
+        foreground: root.foreground
+        fontFamily: root.fontFamily
       }
 
       // Fingerprint mode shows a centered sensor icon without an input field.

@@ -7,6 +7,10 @@ use zbus::{block_on, Connection, Proxy};
 use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 use zeroize::Zeroizing;
 
+#[path = "keyring_crypto.rs"]
+mod crypto;
+use crypto::{DhKeyPair, SessionCipher};
+
 const DEST: &str = "org.freedesktop.secrets";
 const SERVICE_PATH: &str = "/org/freedesktop/secrets";
 const SERVICE: &str = "org.freedesktop.Secret.Service";
@@ -105,22 +109,25 @@ impl Keyring {
         Ok(())
     }
 
-    /// Use a plain Secret Service session: secrets are not encrypted on the
-    /// session bus and rely on its per-user access controls.
-    fn with_session<T>(&self, run: impl FnOnce(&OwnedObjectPath) -> Result<T>) -> Result<T> {
-        let (_, session): (OwnedVariant, OwnedObjectPath) = self
+    /// Open a DH-encrypted Secret Service session (`dh-ietf1024-sha256-aes128-cbc-pkcs7`)
+    /// so passwords and migrated secrets are never sent in plaintext on D-Bus.
+    fn with_session<T>(&self, run: impl FnOnce(&OwnedObjectPath, &SessionCipher) -> Result<T>) -> Result<T> {
+        let dh = DhKeyPair::generate()?;
+        let (output, session): (OwnedVariant, OwnedObjectPath) = self
             .proxy(SERVICE_PATH, SERVICE)?
-            .call("OpenSession", &("plain", Variant::from("")))
+            .call("OpenSession", &(crypto::ALGORITHM, Variant::from(dh.public_bytes())))
             .context(tr!("OpenSession failed"))?;
-        let result = run(&session);
+        let server_pub = <Vec<u8>>::try_from(output).context(tr!("OpenSession failed"))?;
+        let result = dh.derive_cipher(&server_pub).and_then(|cipher| run(&session, &cipher));
         let _: zbus::Result<()> = self.proxy(session.as_str(), "org.freedesktop.Secret.Session")?.call("Close", &());
         result
     }
 
-    /// Unlock a collection using its password.
+    /// Unlock a collection using its password over an encrypted Secret Service session.
     pub fn unlock(&self, collection: &Collection, password: &[u8]) -> Result<()> {
-        self.with_session(|session| {
-            let master = (ObjectPath::from(session), Vec::<u8>::new(), password, "text/plain");
+        self.with_session(|session, cipher| {
+            let (iv, encrypted) = cipher.encrypt(password)?;
+            let master = (ObjectPath::from(session), iv, encrypted, "text/plain");
             let result: zbus::Result<()> = self
                 .proxy(SERVICE_PATH, GNOME)?
                 .call("UnlockWithMasterPassword", &(ObjectPath::from(&collection.path), master));
@@ -134,21 +141,27 @@ impl Keyring {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        let mut secrets: HashMap<OwnedObjectPath, Secret> = self.with_session(|session| {
-            Ok(self
-                .proxy(SERVICE_PATH, SERVICE)?
-                .call("GetSecrets", &(&paths, ObjectPath::from(session)))
-                .with_context(|| tr!("Could not read secrets from keyring '%1'", collection.label))?)
-        })?;
+        let mut decrypted: HashMap<OwnedObjectPath, (Zeroizing<Vec<u8>>, String)> =
+            self.with_session(|session, cipher| {
+                let secrets: HashMap<OwnedObjectPath, Secret> = self
+                    .proxy(SERVICE_PATH, SERVICE)?
+                    .call("GetSecrets", &(&paths, ObjectPath::from(session)))
+                    .with_context(|| tr!("Could not read secrets from keyring '%1'", collection.label))?;
+                let mut plain = HashMap::with_capacity(secrets.len());
+                for (path, (_, iv, ciphertext, content_type)) in secrets {
+                    plain.insert(path, (cipher.decrypt(&iv, &ciphertext)?, content_type));
+                }
+                Ok(plain)
+            })?;
         let mut items = Vec::new();
         for path in paths {
             let item = self.proxy(path.as_str(), ITEM)?;
-            let (_, _, value, content_type) =
-                secrets.remove(&path).with_context(|| tr!("No secret returned for %1", path.as_str()))?;
+            let (secret, content_type) =
+                decrypted.remove(&path).with_context(|| tr!("No secret returned for %1", path.as_str()))?;
             items.push(Item {
                 label: item.get_property("Label")?,
                 attributes: item.get_property("Attributes")?,
-                secret: Zeroizing::new(value),
+                secret,
                 content_type,
             });
         }
@@ -172,13 +185,13 @@ impl Keyring {
     }
 
     pub fn add(&self, collection: &Collection, item: &Item) -> Result<()> {
-        self.with_session(|session| {
+        self.with_session(|session, cipher| {
             let properties = HashMap::from([
                 ("org.freedesktop.Secret.Item.Label", Variant::from(item.label.as_str())),
                 ("org.freedesktop.Secret.Item.Attributes", Variant::from(item.attributes.clone())),
             ]);
-            let secret =
-                (ObjectPath::from(session), Vec::<u8>::new(), item.secret.as_slice(), item.content_type.as_str());
+            let (iv, encrypted) = cipher.encrypt(item.secret.as_slice())?;
+            let secret = (ObjectPath::from(session), iv, encrypted, item.content_type.as_str());
             let _: (OwnedObjectPath, OwnedObjectPath) = self
                 .proxy(collection.path.as_str(), COLLECTION)?
                 .call("CreateItem", &(properties, secret, false))

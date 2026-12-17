@@ -137,6 +137,8 @@ class PamSetupTests(unittest.TestCase):
         finally:
             os.umask(old_umask)
         self.assertEqual((self.root / 'etc/fido2').stat().st_mode & 0o777, 0o755)
+        for gate_dir in ('usr/local', 'usr/local/lib', 'usr/local/lib/security'):
+            self.assertEqual((self.root / gate_dir).stat().st_mode & 0o777, 0o755)
         self.assertEqual(self.plan(), {})
         self.assertEqual((self.root / 'etc/fido2/fido2').stat().st_mode & 0o777, 0o644)
         self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
@@ -177,6 +179,24 @@ class PamSetupTests(unittest.TestCase):
         (self.root / 'etc/pam.d/omarchy-lock-password').unlink()
         with self.assertRaises(ValueError):
             self.plan()
+
+    def test_rejects_writable_ancestor_directories_for_gate_and_mapping(self):
+        gate_parent = self.root / 'usr/local/lib/security'
+        gate_parent.mkdir(parents=True)
+        (self.root / 'usr/local/lib').chmod(0o777)
+        try:
+            with self.assertRaisesRegex(ValueError, 'root-controlled'):
+                self.plan(['sudo'])
+        finally:
+            (self.root / 'usr/local/lib').chmod(0o755)
+        fido_dir = self.root / 'etc/fido2'
+        fido_dir.mkdir(parents=True)
+        fido_dir.chmod(0o775)
+        try:
+            with self.assertRaisesRegex(ValueError, 'root-controlled'):
+                self.plan(['sudo'])
+        finally:
+            fido_dir.chmod(0o755)
 
 
 if __name__ == '__main__':

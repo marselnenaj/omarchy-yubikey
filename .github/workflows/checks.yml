@@ -7,6 +7,7 @@ permissions:
 jobs:
   source:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -17,10 +18,13 @@ jobs:
       - name: Check formatting and unit tests
         run: |
           rustup update stable --no-self-update
-          rustup component add rustfmt --toolchain stable
+          rustup component add rustfmt clippy --toolchain stable
           cargo +stable fmt --all -- --check
+          cargo +stable clippy --workspace --all-targets --locked -- -D warnings
           cargo +stable test --workspace --locked
           python3 scripts/check-build-output.py
+          python3 -m py_compile scripts/*.py tests/*.py
+          gcc -fsyntax-only -Wall -Wextra -Werror pam/pam_omarchy_fallback.c
           node --test tests/*.test.cjs
           python3 scripts/sync-i18n.py --check
           python3 -m unittest discover -s tests -p 'test_*.py'

@@ -9,6 +9,7 @@ import qs.Commons as Commons
 // Omarchy 4.5 exports its own Commons.Translations, which an unqualified
 // "Translations" would resolve to; this directory's loader must win.
 import "." as Local
+import "LockHelpers.js" as LockHelpers
 
 Item {
   id: root
@@ -20,7 +21,8 @@ Item {
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string stateHome: home + "/.local/state"
-  readonly property string userName: Quickshell.env("USER") || Quickshell.env("LOGNAME")
+  property string resolvedUserName: ""
+  readonly property string userName: resolvedUserName || Quickshell.env("USER") || Quickshell.env("LOGNAME")
   readonly property string currentBackgroundLink: stateHome + "/omarchy/current/background"
 
   property bool lockRequested: false
@@ -28,6 +30,9 @@ Item {
   property bool authenticatingPassword: false
   property bool fingerprintAuthenticating: false
   property bool passwordPamConfigured: false
+  property bool passwordPamEverLoaded: false
+  property bool passwordPamPendingMissing: false
+  property bool passwordPamMissingConfirmed: false
   property bool fingerprintConfigured: false
   // Only the selected PAM conversation owns the input. PINs never reach the
   // password service; timeout/error never selects another method.
@@ -60,15 +65,7 @@ Item {
   readonly property bool authenticating: authenticatingPassword || fingerprintAuthenticating || fido2Authenticating
 
   function realScreenCount() {
-    var screens = Quickshell.screens || []
-    var count = 0
-
-    for (var i = 0; i < screens.length; i++) {
-      var screen = screens[i]
-      if (screen && screen.name && screen.width > 0 && screen.height > 0) count += 1
-    }
-
-    return count
+    return LockHelpers.countRealScreens(Quickshell.screens)
   }
 
   function hasRealScreen() {
@@ -157,7 +154,7 @@ Item {
   }
 
   function mediaPlayerKey(player) {
-    return String(player && (player.dbusName || player.desktopEntry || player.identity) || "")
+    return LockHelpers.mediaPlayerKey(player)
   }
 
   function pauseMediaForLock() {
@@ -205,9 +202,46 @@ Item {
     logEvent("media-resumed=" + resumed)
   }
 
+  function notifyLockDenied() {
+    if (!lockDeniedNotifyProc.running) lockDeniedNotifyProc.running = true
+  }
+
+  function applyPasswordPamState(next) {
+    passwordPamConfigured = next.configured
+    passwordPamEverLoaded = next.everLoaded
+    passwordPamPendingMissing = next.pendingMissing
+    passwordPamMissingConfirmed = next.missingConfirmed
+    if (next.retry) passwordPamReloadTimer.restart()
+    else passwordPamReloadTimer.stop()
+  }
+
+  function handlePasswordPamLoaded(raw) {
+    var next = LockHelpers.nextPasswordPamState({
+      configured: passwordPamConfigured,
+      everLoaded: passwordPamEverLoaded,
+      pendingMissing: passwordPamPendingMissing,
+      missingConfirmed: passwordPamMissingConfirmed
+    }, "loaded", raw)
+    applyPasswordPamState(next)
+    if (!next.configured) logEvent("pam-load: " + next.reason)
+  }
+
+  function handlePasswordPamLoadFailed(error) {
+    var notFoundCode = typeof FileViewError !== "undefined" ? FileViewError.FileNotFound : 2
+    var next = LockHelpers.nextPasswordPamState({
+      configured: passwordPamConfigured,
+      everLoaded: passwordPamEverLoaded,
+      pendingMissing: passwordPamPendingMissing,
+      missingConfirmed: passwordPamMissingConfirmed
+    }, "loadFailed", error, notFoundCode)
+    applyPasswordPamState(next)
+    logEvent("pam-load-failed: " + next.reason)
+  }
+
   function beginLock() {
     if (!passwordPamConfigured) {
       logEvent("lock-denied: missing-pam")
+      notifyLockDenied()
       return false
     }
 
@@ -532,8 +566,25 @@ Item {
   }
 
   Process {
+    id: userResolveProc
+    command: ["id", "-un"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var resolved = String(text || "").trim()
+        if (resolved.length > 0) root.resolvedUserName = resolved
+      }
+    }
+  }
+
+  Process {
+    id: lockDeniedNotifyProc
+    command: ["omarchy-notification-send", "-u", "critical", "-t", "10000", "Screen lock unavailable", "Missing /etc/pam.d/omarchy-lock-password — session was not locked"]
+  }
+
+  Process {
     id: fingerprintCheckProc
-    command: ["bash", "-c", "if [[ -f /etc/pam.d/omarchy-lock-fingerprint ]] && command -v fprintd-list >/dev/null 2>&1 && fprintd-list \"$USER\" 2>/dev/null | grep -qi finger; then echo yes; else echo no; fi"]
+    command: ["bash", "-c", "user=\"${1:-$(id -un)}\"; if [[ -f /etc/pam.d/omarchy-lock-fingerprint ]] && command -v fprintd-list >/dev/null 2>&1 && fprintd-list -- \"$user\" 2>/dev/null | grep -qi finger; then echo yes; else echo no; fi", "_", root.userName]
     stdout: StdioCollector { id: fingerprintCheckStdout; waitForEnd: true }
     onExited: {
       root.fingerprintConfigured = String(fingerprintCheckStdout.text || "").trim() === "yes"
@@ -544,7 +595,7 @@ Item {
 
   Process {
     id: fido2CheckProc
-    command: ["bash", "-c", "if [[ -f /etc/pam.d/omarchy-lock-fido2 && -s /etc/fido2/fido2 ]] && grep -q \"^$USER:\" /etc/fido2/fido2; then echo yes; else echo no; fi"]
+    command: ["bash", "-c", "user=\"${1:-$(id -un)}\"; if [[ -f /etc/pam.d/omarchy-lock-fido2 && -s /etc/fido2/fido2 ]] && TARGET_USER=\"$user\" awk -F: '!/^[[:space:]]*(#|$)/ && $1 == ENVIRON[\"TARGET_USER\"] {found=1; exit} END {exit !found}' /etc/fido2/fido2; then echo yes; else echo no; fi", "_", root.userName]
     stdout: StdioCollector { id: fido2CheckStdout; waitForEnd: true }
     onExited: {
       root.fido2StatusKnown = true
@@ -658,12 +709,20 @@ Item {
     else armBlankTimer()
   }
 
+  Timer {
+    id: passwordPamReloadTimer
+    interval: 250
+    repeat: false
+    onTriggered: passwordPamFile.reload()
+  }
+
   FileView {
+    id: passwordPamFile
     path: "/etc/pam.d/omarchy-lock-password"
     watchChanges: true
     printErrors: false
-    onLoaded: root.passwordPamConfigured = true
-    onLoadFailed: root.passwordPamConfigured = false
+    onLoaded: root.handlePasswordPamLoaded(text())
+    onLoadFailed: function(error) { root.handlePasswordPamLoadFailed(error) }
     onFileChanged: reload()
   }
 
@@ -679,6 +738,7 @@ Item {
   }
 
   Component.onCompleted: {
+    if (!userResolveProc.running) userResolveProc.running = true
     refreshBackground()
     refreshFingerprintStatus()
     refreshFido2Status()

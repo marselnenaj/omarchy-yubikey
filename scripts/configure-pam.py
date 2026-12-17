@@ -49,6 +49,29 @@ def safe_path(root, relative):
     return path
 
 
+def trusted_path(root, relative, message):
+    path = safe_path(root, relative)
+    for item in [path, *path.parents]:
+        if item == root:
+            break
+        if not item.exists():
+            continue
+        info = item.stat()
+        if info.st_mode & 0o022 or (root == Path('/') and info.st_uid != 0):
+            raise ValueError(message)
+    return path
+
+
+def ensure_public_dirs(root, relative_dir, mode=0o755):
+    rel = Path()
+    for part in Path(relative_dir).parts:
+        rel = rel / part
+        current = safe_path(root, rel)
+        if not current.exists():
+            current.mkdir(mode=mode)
+            current.chmod(mode)
+
+
 @contextmanager
 def configuration_lock(root):
     directory = safe_path(root, 'var/lib/omarchy-yubikey')
@@ -124,7 +147,7 @@ def plan(root, services, enrollment, username, mode='pin', fallback='explicit', 
     if fallback not in ('explicit', 'automatic'):
         raise ValueError(tr('Unsupported fallback policy'))
     if fallback == 'explicit' and any(s in ('sudo', 'polkit-1') for s in services):
-        target = safe_path(root, GATE)
+        target = trusted_path(root, GATE, tr('Fallback module must be root-controlled'))
         if gate is not None:
             if not gate.startswith(b'\x7fELF'):
                 raise ValueError(tr('Build the fallback PAM module first'))
@@ -132,33 +155,29 @@ def plan(root, services, enrollment, username, mode='pin', fallback='explicit', 
                 changes[GATE] = (gate, 0o644)
         elif not target.is_file():
             raise ValueError(tr('Explicit fallback needs --fallback-module built by scripts/build-pam-gate.sh'))
-        if target.exists() and (target.stat().st_mode & 0o022 or (root == Path('/') and target.stat().st_uid != 0)):
-            raise ValueError(tr('Fallback module must be root-controlled'))
     for service in services:
         relative = f'etc/pam.d/{service}'
-        target = safe_path(root, relative)
+        target = trusted_path(root, relative, tr('Configuration directories must be root-controlled'))
         if service == 'omarchy-lock-fido2':
-            if not safe_path(root, 'etc/pam.d/omarchy-lock-password').is_file():
+            if not trusted_path(root, 'etc/pam.d/omarchy-lock-password', tr('Configuration directories must be root-controlled')).is_file():
                 raise ValueError(tr('The shell password-lock PAM service is missing; desktop setup was not changed'))
             known_locks = [active_lines(item) for item in (LOCK, lock_config('pin'), lock_config('touch'))]
             if target.exists() and active_lines(target.read_text()) not in known_locks:
                 raise ValueError(tr('Existing FIDO2 lock service differs: left untouched'))
             data = lock_config(mode).encode()
         else:
-            source = target if target.exists() else safe_path(root, f'usr/lib/pam.d/{service}')
+            source = target if target.exists() else trusted_path(root, f'usr/lib/pam.d/{service}', tr('Configuration directories must be root-controlled'))
             if not source.is_file():
                 raise ValueError(tr('Missing PAM service: %1', service))
             data = pam_with_key(source.read_text(), mode, fallback).encode()
         if not target.exists() or target.read_bytes() != data:
             changes[relative] = (data, 0o644)
-    mapping = safe_path(root, 'etc/fido2/fido2')
+    # Require root-only writes across the mapping and all its ancestor directories.
+    mapping = trusted_path(root, 'etc/fido2/fido2', tr('Existing central mapping is not root-controlled; fix its ownership/permissions first'))
     existing = mapping.read_text() if mapping.exists() else ''
     merged = merge_mapping(existing, enrollment, username).encode()
     if not mapping.exists() or mapping.read_bytes() != merged:
         changes['etc/fido2/fido2'] = (merged, 0o644)
-    # Require root-only writes, even for an already configured mapping.
-    if mapping.exists() and (mapping.stat().st_mode & 0o022 or (root == Path('/') and mapping.stat().st_uid != 0)):
-        raise ValueError(tr('Existing central mapping is not root-controlled; fix its ownership/permissions first'))
     other_accounts = any(line.strip() and not line.lstrip().startswith('#')
                          and line.split(':', 1)[0] != username for line in existing.splitlines())
     if other_accounts and not allow_shared_policy_change and any(name.startswith('etc/pam.d/') for name in changes):
@@ -181,9 +200,9 @@ def key_references(mapping, username):
 def remove_key_plan(root, username, reference):
     if not re.fullmatch(r'[0-9a-f]{64}', reference):
         raise ValueError('Choose one complete key reference from the management screen')
-    target = safe_path(root, 'etc/fido2/fido2')
+    target = trusted_path(root, 'etc/fido2/fido2', 'Central enrollment must be a root-controlled regular file')
     info = target.stat()
-    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or (root == Path('/') and info.st_uid != 0):
+    if not stat.S_ISREG(info.st_mode):
         raise ValueError('Central enrollment must be a root-controlled regular file')
     text = target.read_text()
     references = key_references(text, username)
@@ -296,11 +315,8 @@ def apply(root, changes):
     write_atomic(backup / 'manifest.json', (json.dumps(records, indent=2) + '\n').encode(), 0o600)
     try:
         for relative, (data, mode) in changes.items():
-            if relative == 'etc/fido2/fido2':
-                directory = safe_path(root, 'etc/fido2')
-                if not directory.exists():
-                    directory.mkdir()
-                    directory.chmod(0o755)
+            if relative in ('etc/fido2/fido2', GATE) or relative.startswith('etc/pam.d/'):
+                ensure_public_dirs(root, Path(relative).parent, 0o755)
             write_atomic(safe_path(root, relative), data, mode)
     except BaseException:
         restore(root, backup, preserve_sync_state=False)
