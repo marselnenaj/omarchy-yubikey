@@ -17,11 +17,12 @@ function service(overrides = {}) {
     fido2StatusKnown: true,
     passwordPamConfigured: true, passwordPamEverLoaded: true,
     passwordPamPendingMissing: false, passwordPamMissingConfirmed: false,
+    passwordPamLoadRetries: 0, passwordPamReason: 'loaded',
     enteredPassword: '', failureMessage: '', failedAttempts: 0, pendingPassword: '',
     keyResponseRequired: true, sessionLock: {secure: true},
     PamResult: {Success: 0, Failed: 1},
     Qt: {callLater: fn => fn()},
-    logEvent: () => {},
+    logEvent: e => events.push(['log', e]),
     runWake: () => {},
     pauseMediaForLock: () => {},
     armBlankTimer: () => {},
@@ -31,6 +32,7 @@ function service(overrides = {}) {
     refreshFido2Status: () => {},
     finishUnlock: () => events.push('unlock'),
     notifyLockDenied: () => events.push('notify-lock-denied'),
+    passwordPamFile: {reload: () => events.push('pam-file-reload')},
     passwordPamReloadTimer: {
       restart: () => events.push('pam-reload-restart'),
       stop: () => events.push('pam-reload-stop'),
@@ -45,7 +47,8 @@ function service(overrides = {}) {
   vm.createContext(context);
   for (const name of ['resetAuthenticationState', 'submitPassword', 'respondToPasswordPrompt',
     'chooseMethod', 'startFido2', 'startFingerprint', 'handleFido2Finished', 'handleFingerprintFinished',
-    'handlePasswordFailure', 'applyPasswordPamState', 'handlePasswordPamLoaded', 'handlePasswordPamLoadFailed', 'beginLock']) {
+    'handlePasswordFailure', 'passwordPamState', 'passwordPamReady', 'applyPasswordPamState',
+    'handlePasswordPamLoaded', 'handlePasswordPamLoadFailed', 'beginLock']) {
     const code = source.match(new RegExp(`  function ${name}\\([^]*?\\n  }`));
     assert.ok(code, `missing service function ${name}`);
     vm.runInContext(code[0].trim(), context);
@@ -87,31 +90,82 @@ test('background fingerprint success cannot unlock the selected key method', () 
   assert.deepEqual(events, []);
 });
 
-test('PAM file load fails closed on transient/permission errors and atomic reloads', () => {
+test('first-load PAM read error refuses locking until password PAM is explicitly verified', () => {
+  const {context, events} = service({
+    lockRequested: false,
+    fido2Configured: false,
+    fingerprintConfigured: false,
+    passwordPamConfigured: false,
+    passwordPamEverLoaded: false,
+    passwordPamReason: 'unverified',
+  });
+
+  // Fresh startup non-ENOENT error (e.g. PermissionDenied) must NOT mark password PAM configured.
+  context.handlePasswordPamLoadFailed(context.FileViewError.PermissionDenied);
+  assert.equal(context.passwordPamConfigured, false);
+  assert.equal(context.passwordPamEverLoaded, false);
+  assert.equal(context.passwordPamReady(), false);
+  assert.equal(context.passwordPamReason, 'first-load-error');
+  assert.ok(events.includes('pam-reload-restart'));
+
+  // Session lock must be denied when password PAM has never been verified.
+  assert.equal(context.beginLock(), false);
+  assert.ok(!events.includes('queue-lock'));
+  assert.ok(events.includes('notify-lock-denied'));
+  assert.ok(events.includes('pam-file-reload'));
+
+  // Retries are bounded so a permanent permission error does not spin forever.
+  for (let i = 0; i < LockHelpers.MAX_PAM_LOAD_RETRIES + 2; i += 1) {
+    context.handlePasswordPamLoadFailed(context.FileViewError.PermissionDenied);
+  }
+  assert.equal(context.passwordPamConfigured, false);
+  assert.equal(events[events.length - 2], 'pam-reload-stop');
+
+  // Comment-only or empty PAM file does not count as a verified recovery path.
+  context.handlePasswordPamLoaded('#%PAM-1.0\n# comment only\n');
+  assert.equal(context.passwordPamConfigured, false);
+  assert.equal(context.passwordPamMissingConfirmed, true);
+  assert.equal(context.passwordPamReason, 'invalid-pam');
+  assert.equal(context.beginLock(), false);
+});
+
+test('transient PAM read errors and atomic reloads after a verified load preserve locking safely', () => {
   const {context, events} = service({
     lockRequested: false,
     passwordPamConfigured: false,
     passwordPamEverLoaded: false,
+    passwordPamReason: 'unverified',
   });
-  // Permission/transient read failure at startup must fail closed (allow locking) and schedule retry.
-  context.handlePasswordPamLoadFailed(context.FileViewError.PermissionDenied);
-  assert.equal(context.passwordPamConfigured, true);
-  assert.ok(events.includes('pam-reload-restart'));
 
-  // Successful load records last-known-good state.
-  context.handlePasswordPamLoaded('auth required pam_unix.so\n');
+  // Valid PAM load establishes a verified password recovery path.
+  context.handlePasswordPamLoaded('#%PAM-1.0\n-auth [success=1 default=bad] pam_unix.so\n');
   assert.equal(context.passwordPamConfigured, true);
   assert.equal(context.passwordPamEverLoaded, true);
+  assert.equal(context.passwordPamReady(), true);
+
+  // Transient read error AFTER a verified load preserves last-known-good state and retries.
+  context.handlePasswordPamLoadFailed(context.FileViewError.PermissionDenied);
+  assert.equal(context.passwordPamConfigured, true);
+  assert.equal(context.passwordPamEverLoaded, true);
+  assert.equal(context.passwordPamReason, 'transient-error-after-load');
+  assert.ok(events.includes('pam-reload-restart'));
 
   // A single ENOENT during atomic file replacement preserves last-known-good state and retries.
   context.handlePasswordPamLoadFailed(context.FileViewError.FileNotFound);
   assert.equal(context.passwordPamConfigured, true);
   assert.equal(context.passwordPamPendingMissing, true);
+  assert.equal(context.passwordPamReason, 'atomic-reload-grace');
+
+  // Locking succeeds while verified state is intact.
+  assert.equal(context.beginLock(), true);
+  assert.ok(events.includes('queue-lock'));
+  context.lockRequested = false;
 
   // A second consecutive ENOENT confirms missing PAM, denies locking, and fires an urgent notification.
   context.handlePasswordPamLoadFailed(context.FileViewError.FileNotFound);
   assert.equal(context.passwordPamConfigured, false);
   assert.equal(context.passwordPamMissingConfirmed, true);
+  assert.equal(context.passwordPamReady(), false);
   assert.equal(context.beginLock(), false);
   assert.ok(events.includes('notify-lock-denied'));
 });

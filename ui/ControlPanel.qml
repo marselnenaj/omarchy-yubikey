@@ -469,7 +469,7 @@ Item {
         textFormat: Text.PlainText
         color: Commons.Color.muted; font { family: Style.font.family; pixelSize: Style.font.caption } wrapMode: Text.WordWrap
       }
-      Text { text: "0.6.6"; textFormat: Text.PlainText; color: Commons.Color.muted; font { family: Style.font.family; pixelSize: Style.font.caption } }
+      Text { text: "0.6.7"; textFormat: Text.PlainText; color: Commons.Color.muted; font { family: Style.font.family; pixelSize: Style.font.caption } }
     }
   }
   Item {

@@ -33,6 +33,8 @@ Item {
   property bool passwordPamEverLoaded: false
   property bool passwordPamPendingMissing: false
   property bool passwordPamMissingConfirmed: false
+  property int passwordPamLoadRetries: 0
+  property string passwordPamReason: "unverified"
   property bool fingerprintConfigured: false
   // Only the selected PAM conversation owns the input. PINs never reach the
   // password service; timeout/error never selects another method.
@@ -114,7 +116,7 @@ Item {
   }
 
   function recoverStrandedLock() {
-    if (!strandedLock || currentlyLocked() || !passwordPamConfigured) return
+    if (!strandedLock || currentlyLocked() || !passwordPamReady()) return
 
     strandedLock = false
     logEvent("lock-stranded: recovering")
@@ -206,42 +208,54 @@ Item {
     if (!lockDeniedNotifyProc.running) lockDeniedNotifyProc.running = true
   }
 
+  function passwordPamState() {
+    return {
+      configured: passwordPamConfigured,
+      everLoaded: passwordPamEverLoaded,
+      pendingMissing: passwordPamPendingMissing,
+      missingConfirmed: passwordPamMissingConfirmed,
+      loadRetries: passwordPamLoadRetries
+    }
+  }
+
+  function passwordPamReady() {
+    return LockHelpers.canAcquireLock(passwordPamState())
+  }
+
   function applyPasswordPamState(next) {
     passwordPamConfigured = next.configured
     passwordPamEverLoaded = next.everLoaded
     passwordPamPendingMissing = next.pendingMissing
     passwordPamMissingConfirmed = next.missingConfirmed
+    passwordPamLoadRetries = next.loadRetries || 0
+    if (next.reason && next.reason !== "unchanged") passwordPamReason = next.reason
     if (next.retry) passwordPamReloadTimer.restart()
     else passwordPamReloadTimer.stop()
   }
 
   function handlePasswordPamLoaded(raw) {
-    var next = LockHelpers.nextPasswordPamState({
-      configured: passwordPamConfigured,
-      everLoaded: passwordPamEverLoaded,
-      pendingMissing: passwordPamPendingMissing,
-      missingConfirmed: passwordPamMissingConfirmed
-    }, "loaded", raw)
+    var next = LockHelpers.nextPasswordPamState(passwordPamState(), "loaded", raw)
     applyPasswordPamState(next)
     if (!next.configured) logEvent("pam-load: " + next.reason)
   }
 
   function handlePasswordPamLoadFailed(error) {
     var notFoundCode = typeof FileViewError !== "undefined" ? FileViewError.FileNotFound : 2
-    var next = LockHelpers.nextPasswordPamState({
-      configured: passwordPamConfigured,
-      everLoaded: passwordPamEverLoaded,
-      pendingMissing: passwordPamPendingMissing,
-      missingConfirmed: passwordPamMissingConfirmed
-    }, "loadFailed", error, notFoundCode)
+    var next = LockHelpers.nextPasswordPamState(passwordPamState(), "loadFailed", error, notFoundCode)
     applyPasswordPamState(next)
     logEvent("pam-load-failed: " + next.reason)
   }
 
   function beginLock() {
-    if (!passwordPamConfigured) {
-      logEvent("lock-denied: missing-pam")
+    if (!passwordPamReady()) {
+      logEvent("lock-denied: " + passwordPamReason)
       notifyLockDenied()
+      if (!passwordPamMissingConfirmed) {
+        passwordPamLoadRetries = 0
+        if (typeof passwordPamFile !== "undefined" && passwordPamFile && typeof passwordPamFile.reload === "function") {
+          passwordPamFile.reload()
+        }
+      }
       return false
     }
 
@@ -579,7 +593,13 @@ Item {
 
   Process {
     id: lockDeniedNotifyProc
-    command: ["omarchy-notification-send", "-u", "critical", "-t", "10000", "Screen lock unavailable", "Missing /etc/pam.d/omarchy-lock-password — session was not locked"]
+    command: [
+      "omarchy-notification-send", "-u", "critical", "-t", "10000",
+      "Screen lock unavailable",
+      root.passwordPamMissingConfirmed
+        ? "Missing or invalid /etc/pam.d/omarchy-lock-password — session was not locked"
+        : "Could not verify /etc/pam.d/omarchy-lock-password — session was not locked"
+    ]
   }
 
   Process {
@@ -729,7 +749,7 @@ Item {
   // Wait for PAM validation before locking. Refresh the lock state afterward,
   // since the compositor failsafe may have been cleared from a TTY meanwhile.
   onPasswordPamConfiguredChanged: {
-    if (!passwordPamConfigured) return
+    if (!passwordPamReady()) return
 
     strandedLock = false
     strandedLockResolved = false
@@ -749,7 +769,10 @@ Item {
     target: "lock"
 
     function lock(): string {
-      if (!root.passwordPamConfigured) return "missing-pam"
+      if (!root.passwordPamReady()) {
+        root.beginLock()
+        return root.passwordPamMissingConfirmed ? "missing-pam" : "unverified-pam"
+      }
       if (!root.currentlyLocked() && !root.beginLock()) return "failed"
       return "ok"
     }
@@ -766,7 +789,9 @@ Item {
         sessionLocked: sessionLock.locked,
         secure: sessionLock.secure,
         realScreens: root.realScreenCount(),
-        passwordPam: root.passwordPamConfigured,
+        passwordPam: root.passwordPamReady(),
+        passwordPamVerified: root.passwordPamEverLoaded,
+        passwordPamReason: root.passwordPamReason,
         fingerprint: root.fingerprintConfigured,
         fido2: root.fido2Configured,
         fido2Authenticating: root.fido2Authenticating,
