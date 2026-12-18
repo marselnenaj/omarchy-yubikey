@@ -250,11 +250,9 @@ Item {
     if (!passwordPamReady()) {
       logEvent("lock-denied: " + passwordPamReason)
       notifyLockDenied()
-      if (!passwordPamMissingConfirmed) {
-        passwordPamLoadRetries = 0
-        if (typeof passwordPamFile !== "undefined" && passwordPamFile && typeof passwordPamFile.reload === "function") {
-          passwordPamFile.reload()
-        }
+      passwordPamLoadRetries = 0
+      if (typeof passwordPamFile !== "undefined" && passwordPamFile && typeof passwordPamFile.reload === "function") {
+        passwordPamFile.reload()
       }
       return false
     }
@@ -354,6 +352,7 @@ Item {
   function handlePasswordFailure() {
     if (!lockRequested || authMethod !== "password") return
 
+    if (passwordPam.active) passwordPam.abort()
     authenticatingPassword = false
     enteredPassword = ""
     pendingPassword = ""
@@ -790,7 +789,7 @@ Item {
         secure: sessionLock.secure,
         realScreens: root.realScreenCount(),
         passwordPam: root.passwordPamReady(),
-        passwordPamVerified: root.passwordPamEverLoaded,
+        passwordPamVerified: root.passwordPamReady(),
         passwordPamReason: root.passwordPamReason,
         fingerprint: root.fingerprintConfigured,
         fido2: root.fido2Configured,

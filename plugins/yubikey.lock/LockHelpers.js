@@ -22,33 +22,36 @@ function isFileNotFoundError(error, fileNotFoundCode) {
 }
 
 // Verify that /etc/pam.d/omarchy-lock-password contains at least one active
-// (non-comment) auth rule or PAM include directive before treating password
-// unlock as a verified recovery path.
+// (non-comment) auth rule with control+module or a PAM @include directive
+// before treating password unlock as a verified recovery path.
 function hasValidPasswordPamAuth(raw) {
   var lines = String(raw || "").split(/\r?\n/)
   for (var i = 0; i < lines.length; i++) {
     var trimmed = lines[i].trim()
     if (!trimmed || trimmed.charAt(0) === "#") continue
-    if (/^(?:-?auth|@include)\s+\S+/i.test(trimmed)) return true
+    if (/^-?auth\s+(?:\[[^\]]+\]|\S+)\s+\S+/i.test(trimmed)) return true
+    if (/^@include\s+\S+/i.test(trimmed)) return true
   }
   return false
 }
 
-// Before acquiring the first lock, password PAM must have been explicitly read
-// and verified at least once (everLoaded && configured && !missingConfirmed) so
-// a working recovery path is proven regardless of FIDO2 or fingerprint status.
+// Before acquiring a lock, password PAM must be actively verified
+// (configured && everLoaded && !missingConfirmed) so a working recovery path
+// is proven regardless of FIDO2 or fingerprint enrollment state.
 function canAcquireLock(state) {
   if (!state) return false
   return !!(state.configured && state.everLoaded && !state.missingConfirmed)
 }
 
-// Distinguish transient read errors after a known-good load from first-load
-// failures:
-// - First-load read errors (never verified) stay unconfigured (configured=false)
-//   so the lock refuses to acquire the session without a verified recovery path.
-// - After a verified load (everLoaded=true), transient read errors and a single
-//   atomic-replacement ENOENT preserve last-known-good state and retry briefly.
-// - Empty/invalid PAM content or confirmed missing PAM disables locking.
+// Monotonic PAM reload state machine:
+// - Only event === "loaded" with hasValidPasswordPamAuth(detail) === true can
+//   ever set configured=true / everLoaded=true or clear missingConfirmed=true.
+// - Once PAM is confirmed missing, empty, invalid, or persistently unreadable,
+//   everLoaded is cleared and missingConfirmed stays true across all subsequent
+//   loadFailed events until a fresh valid load succeeds.
+// - Only while currently verified (configured && everLoaded && !missingConfirmed)
+//   may a brief transient read error (<= MAX_PAM_LOAD_RETRIES) or a single
+//   atomic-replacement ENOENT preserve last-known-good state while retrying.
 function nextPasswordPamState(state, event, detail, fileNotFoundCode) {
   var current = state || {
     configured: false,
@@ -58,6 +61,7 @@ function nextPasswordPamState(state, event, detail, fileNotFoundCode) {
     loadRetries: 0
   }
   var retries = typeof current.loadRetries === "number" && current.loadRetries > 0 ? current.loadRetries : 0
+  var activeVerified = canAcquireLock(current)
 
   if (event === "loaded") {
     if (hasValidPasswordPamAuth(detail)) {
@@ -74,7 +78,7 @@ function nextPasswordPamState(state, event, detail, fileNotFoundCode) {
     var empty = String(detail || "").trim().length === 0
     return {
       configured: false,
-      everLoaded: !!current.everLoaded,
+      everLoaded: false,
       pendingMissing: false,
       missingConfirmed: true,
       loadRetries: 0,
@@ -86,28 +90,40 @@ function nextPasswordPamState(state, event, detail, fileNotFoundCode) {
     if (!isFileNotFoundError(detail, fileNotFoundCode)) {
       var nextRetries = retries + 1
       var shouldRetry = nextRetries <= MAX_PAM_LOAD_RETRIES
-      if (current.everLoaded) {
+      if (activeVerified) {
+        if (shouldRetry) {
+          return {
+            configured: true,
+            everLoaded: true,
+            pendingMissing: !!current.pendingMissing,
+            missingConfirmed: false,
+            loadRetries: nextRetries,
+            retry: true,
+            reason: "transient-error-after-load"
+          }
+        }
         return {
-          configured: true,
-          everLoaded: true,
+          configured: false,
+          everLoaded: false,
           pendingMissing: false,
-          missingConfirmed: false,
+          missingConfirmed: true,
           loadRetries: nextRetries,
-          retry: shouldRetry,
-          reason: "transient-error-after-load"
+          retry: false,
+          reason: "persistent-read-error"
         }
       }
+      var confirmedUnavailable = !!current.missingConfirmed
       return {
         configured: false,
         everLoaded: false,
         pendingMissing: false,
-        missingConfirmed: false,
+        missingConfirmed: confirmedUnavailable,
         loadRetries: nextRetries,
-        retry: shouldRetry,
-        reason: "first-load-error"
+        retry: !confirmedUnavailable && shouldRetry,
+        reason: confirmedUnavailable ? "read-error-while-unavailable" : "first-load-error"
       }
     }
-    if (current.everLoaded && !current.pendingMissing) {
+    if (activeVerified && !current.pendingMissing) {
       return {
         configured: true,
         everLoaded: true,
@@ -120,7 +136,7 @@ function nextPasswordPamState(state, event, detail, fileNotFoundCode) {
     }
     return {
       configured: false,
-      everLoaded: !!current.everLoaded,
+      everLoaded: false,
       pendingMissing: false,
       missingConfirmed: true,
       loadRetries: 0,
@@ -129,9 +145,9 @@ function nextPasswordPamState(state, event, detail, fileNotFoundCode) {
     }
   }
   return {
-    configured: !!current.configured,
-    everLoaded: !!current.everLoaded,
-    pendingMissing: !!current.pendingMissing,
+    configured: activeVerified,
+    everLoaded: activeVerified,
+    pendingMissing: activeVerified && !!current.pendingMissing,
     missingConfirmed: !!current.missingConfirmed,
     loadRetries: retries,
     retry: false,

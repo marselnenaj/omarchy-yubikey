@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.6.8 — 2026-12-18
+
+- Make the `yubikey.lock` PAM reload state machine strictly monotonic (`LockHelpers.js`, `Service.qml`, exported as `0.3.5`): once `/etc/pam.d/omarchy-lock-password` is confirmed missing, empty, invalid, or persistently unreadable, subsequent read errors (including `PermissionDenied` or repeated `ENOENT`) preserve the confirmed unavailable state and can never mark password PAM configured again until a fresh valid reload succeeds.
+- Require an explicit control+module `auth` rule or `@include` directive in `hasValidPasswordPamAuth()`, abort active `passwordPam` on failure, and prove all PAM state-machine invariants across all 16 boolean states in `tests/lock-auth.test.cjs`.
+
 ## 0.6.7 — 2026-12-18
 
 - Distinguish first-load PAM read errors from transient errors after a known-good load in `yubikey.lock` (`LockHelpers.js`, `Service.qml`, exported as `0.3.4`): a first-load read failure or empty/comment-only PAM file keeps password PAM unverified and refuses to acquire the first session lock instead of risking lockout without an explicitly verified recovery path.

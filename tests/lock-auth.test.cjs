@@ -164,10 +164,129 @@ test('transient PAM read errors and atomic reloads after a verified load preserv
   // A second consecutive ENOENT confirms missing PAM, denies locking, and fires an urgent notification.
   context.handlePasswordPamLoadFailed(context.FileViewError.FileNotFound);
   assert.equal(context.passwordPamConfigured, false);
+  assert.equal(context.passwordPamEverLoaded, false);
   assert.equal(context.passwordPamMissingConfirmed, true);
   assert.equal(context.passwordPamReady(), false);
   assert.equal(context.beginLock(), false);
   assert.ok(events.includes('notify-lock-denied'));
+
+  // Subsequent read errors after confirmed missing MUST NEVER re-enable locking.
+  context.handlePasswordPamLoadFailed(context.FileViewError.PermissionDenied);
+  assert.equal(context.passwordPamConfigured, false);
+  assert.equal(context.passwordPamMissingConfirmed, true);
+  assert.equal(context.passwordPamReason, 'read-error-while-unavailable');
+  assert.equal(context.beginLock(), false);
+
+  context.handlePasswordPamLoadFailed(context.FileViewError.FileNotFound);
+  assert.equal(context.passwordPamConfigured, false);
+  assert.equal(context.passwordPamMissingConfirmed, true);
+  assert.equal(context.beginLock(), false);
+
+  // Only a fresh valid PAM reload restores lock acquisition.
+  context.handlePasswordPamLoaded('auth required pam_unix.so\n');
+  assert.equal(context.passwordPamConfigured, true);
+  assert.equal(context.passwordPamMissingConfirmed, false);
+  assert.equal(context.beginLock(), true);
+});
+
+test('confirmed invalid/empty PAM and persistent post-load read errors stay unavailable across later read errors', () => {
+  const {context} = service({
+    lockRequested: false,
+    passwordPamConfigured: false,
+    passwordPamEverLoaded: false,
+    passwordPamReason: 'unverified',
+  });
+
+  // Load valid PAM, then replace with invalid content -> must stay unavailable across later errors.
+  context.handlePasswordPamLoaded('auth required pam_unix.so\n');
+  assert.equal(context.passwordPamReady(), true);
+
+  context.handlePasswordPamLoaded('#%PAM-1.0\naccount include system-local-login\n');
+  assert.equal(context.passwordPamConfigured, false);
+  assert.equal(context.passwordPamEverLoaded, false);
+  assert.equal(context.passwordPamMissingConfirmed, true);
+  assert.equal(context.passwordPamReason, 'invalid-pam');
+
+  context.handlePasswordPamLoadFailed(context.FileViewError.PermissionDenied);
+  assert.equal(context.passwordPamConfigured, false);
+  assert.equal(context.passwordPamMissingConfirmed, true);
+  assert.equal(context.beginLock(), false);
+
+  context.handlePasswordPamLoadFailed(context.FileViewError.FileNotFound);
+  assert.equal(context.passwordPamConfigured, false);
+  assert.equal(context.passwordPamMissingConfirmed, true);
+  assert.equal(context.beginLock(), false);
+
+  // Restore valid PAM, then exhaust transient read retries -> must fail closed as persistent-read-error.
+  context.handlePasswordPamLoaded('@include common-auth\n');
+  assert.equal(context.passwordPamReady(), true);
+  for (let i = 0; i < LockHelpers.MAX_PAM_LOAD_RETRIES; i += 1) {
+    context.handlePasswordPamLoadFailed(context.FileViewError.PermissionDenied);
+    assert.equal(context.passwordPamReady(), true);
+  }
+  context.handlePasswordPamLoadFailed(context.FileViewError.PermissionDenied);
+  assert.equal(context.passwordPamConfigured, false);
+  assert.equal(context.passwordPamEverLoaded, false);
+  assert.equal(context.passwordPamMissingConfirmed, true);
+  assert.equal(context.passwordPamReason, 'persistent-read-error');
+  assert.equal(context.beginLock(), false);
+
+  // Further read errors after persistent-read-error must remain unavailable.
+  context.handlePasswordPamLoadFailed(context.FileViewError.PermissionDenied);
+  assert.equal(context.passwordPamConfigured, false);
+  assert.equal(context.passwordPamMissingConfirmed, true);
+});
+
+test('exhaustive PAM state-machine invariant: no error or invalid load can ever restore lock eligibility', () => {
+  assert.equal(LockHelpers.hasValidPasswordPamAuth('auth required pam_unix.so\n'), true);
+  assert.equal(LockHelpers.hasValidPasswordPamAuth('-auth [success=2 default=ignore] pam_systemd_home.so\n'), true);
+  assert.equal(LockHelpers.hasValidPasswordPamAuth('auth include system-auth\n'), true);
+  assert.equal(LockHelpers.hasValidPasswordPamAuth('@include common-auth\n'), true);
+  assert.equal(LockHelpers.hasValidPasswordPamAuth(''), false);
+  assert.equal(LockHelpers.hasValidPasswordPamAuth('#%PAM-1.0\n# auth required pam_unix.so\n'), false);
+  assert.equal(LockHelpers.hasValidPasswordPamAuth('account include system-local-login\n'), false);
+  assert.equal(LockHelpers.hasValidPasswordPamAuth('auth required\n'), false);
+
+  const nonValidEvents = [
+    ['loadFailed', 2],
+    ['loadFailed', 3],
+    ['loadFailed', 'EIO'],
+    ['loaded', ''],
+    ['loaded', '#%PAM-1.0\n# comment\n'],
+    ['loaded', 'account required pam_unix.so\n'],
+    ['unknown', ''],
+  ];
+
+  for (const configured of [false, true]) {
+    for (const everLoaded of [false, true]) {
+      for (const pendingMissing of [false, true]) {
+        for (const missingConfirmed of [false, true]) {
+          for (const loadRetries of [0, 1, LockHelpers.MAX_PAM_LOAD_RETRIES]) {
+            const state = {configured, everLoaded, pendingMissing, missingConfirmed, loadRetries};
+            const wasEligible = LockHelpers.canAcquireLock(state);
+            for (const [event, detail] of nonValidEvents) {
+              const next = LockHelpers.nextPasswordPamState(state, event, detail, 2);
+              if (!wasEligible) {
+                assert.equal(
+                  LockHelpers.canAcquireLock(next),
+                  false,
+                  `ineligible state ${JSON.stringify(state)} became eligible on ${event}:${detail} -> ${JSON.stringify(next)}`,
+                );
+                assert.equal(next.configured, false);
+              }
+              if (missingConfirmed) {
+                assert.equal(
+                  next.missingConfirmed,
+                  true,
+                  `missingConfirmed cleared on ${event}:${detail} from ${JSON.stringify(state)}`,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 });
 
 test('Service.qml uses safe $USER matching, -- for fprintd-list, and valid bash syntax', () => {
