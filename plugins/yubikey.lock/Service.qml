@@ -222,7 +222,15 @@ Item {
     return LockHelpers.canAcquireLock(passwordPamState())
   }
 
+  function recoverStrandedLockAfterPamReady() {
+    strandedLock = false
+    strandedLockResolved = false
+    strandedLockRetryTimer.rearm()
+    checkStrandedLock()
+  }
+
   function applyPasswordPamState(next) {
+    var wasReady = passwordPamReady()
     passwordPamConfigured = next.configured
     passwordPamEverLoaded = next.everLoaded
     passwordPamPendingMissing = next.pendingMissing
@@ -231,6 +239,9 @@ Item {
     if (next.reason && next.reason !== "unchanged") passwordPamReason = next.reason
     if (next.retry) passwordPamReloadTimer.restart()
     else passwordPamReloadTimer.stop()
+    // Refresh stranded-lock recovery only after the complete PAM state is
+    // applied so first valid loads and recovery reloads observe passwordPamReady().
+    if (!wasReady && passwordPamReady()) recoverStrandedLockAfterPamReady()
   }
 
   function handlePasswordPamLoaded(raw) {
@@ -743,17 +754,6 @@ Item {
     onLoaded: root.handlePasswordPamLoaded(text())
     onLoadFailed: function(error) { root.handlePasswordPamLoadFailed(error) }
     onFileChanged: reload()
-  }
-
-  // Wait for PAM validation before locking. Refresh the lock state afterward,
-  // since the compositor failsafe may have been cleared from a TTY meanwhile.
-  onPasswordPamConfiguredChanged: {
-    if (!passwordPamReady()) return
-
-    strandedLock = false
-    strandedLockResolved = false
-    strandedLockRetryTimer.rearm()
-    checkStrandedLock()
   }
 
   Component.onCompleted: {

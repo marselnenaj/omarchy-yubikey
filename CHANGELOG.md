@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.6.9 — 2026-12-29
+
+- Fix `yubikey.lock` stranded-lock recovery ordering (`Service.qml`, exported as `0.3.6`): trigger stranded-lock recovery in `applyPasswordPamState()` only after the complete password PAM readiness state (`configured`, `everLoaded`, `missingConfirmed`) has been updated, removing the premature `onPasswordPamConfiguredChanged` handler that could return early on first valid load or recovery reload.
+- Update locked Rust dependencies (`Cargo.lock`), upgrading `zbus` from `6.6.0` to `6.10.0` to resolve `RUSTSEC-2026-0724` along with compatible crate maintenance updates.
+
 ## 0.6.8 — 2026-12-18
 
 - Make the `yubikey.lock` PAM reload state machine strictly monotonic (`LockHelpers.js`, `Service.qml`, exported as `0.3.5`): once `/etc/pam.d/omarchy-lock-password` is confirmed missing, empty, invalid, or persistently unreadable, subsequent read errors (including `PermissionDenied` or repeated `ENOENT`) preserve the confirmed unavailable state and can never mark password PAM configured again until a fresh valid reload succeeds.

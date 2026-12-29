@@ -18,6 +18,7 @@ function service(overrides = {}) {
     passwordPamConfigured: true, passwordPamEverLoaded: true,
     passwordPamPendingMissing: false, passwordPamMissingConfirmed: false,
     passwordPamLoadRetries: 0, passwordPamReason: 'loaded',
+    strandedLock: false, strandedLockResolved: false,
     enteredPassword: '', failureMessage: '', failedAttempts: 0, pendingPassword: '',
     keyResponseRequired: true, sessionLock: {secure: true},
     PamResult: {Success: 0, Failed: 1},
@@ -27,6 +28,8 @@ function service(overrides = {}) {
     pauseMediaForLock: () => {},
     armBlankTimer: () => {},
     queueSessionLock: () => events.push('queue-lock'),
+    checkStrandedLock: () => events.push('check-stranded-lock'),
+    strandedLockRetryTimer: {rearm: () => events.push('stranded-lock-rearm')},
     refreshBackground: () => {},
     refreshFingerprintStatus: () => {},
     refreshFido2Status: () => {},
@@ -47,7 +50,8 @@ function service(overrides = {}) {
   vm.createContext(context);
   for (const name of ['resetAuthenticationState', 'submitPassword', 'respondToPasswordPrompt',
     'chooseMethod', 'startFido2', 'startFingerprint', 'handleFido2Finished', 'handleFingerprintFinished',
-    'handlePasswordFailure', 'passwordPamState', 'passwordPamReady', 'applyPasswordPamState',
+    'handlePasswordFailure', 'passwordPamState', 'passwordPamReady',
+    'recoverStrandedLockAfterPamReady', 'applyPasswordPamState',
     'handlePasswordPamLoaded', 'handlePasswordPamLoadFailed', 'beginLock']) {
     const code = source.match(new RegExp(`  function ${name}\\([^]*?\\n  }`));
     assert.ok(code, `missing service function ${name}`);
@@ -287,6 +291,77 @@ test('exhaustive PAM state-machine invariant: no error or invalid load can ever 
       }
     }
   }
+});
+
+test('stranded-lock check triggers after complete PAM state on first valid load and recovery reload', () => {
+  const {context, events, source} = service({
+    lockRequested: false,
+    passwordPamConfigured: false,
+    passwordPamEverLoaded: false,
+    passwordPamMissingConfirmed: false,
+    passwordPamReason: 'unverified',
+    strandedLock: true,
+    strandedLockResolved: true,
+  });
+
+  // Service.qml must not rely on onPasswordPamConfiguredChanged firing mid-update.
+  assert.ok(!source.includes('onPasswordPamConfiguredChanged'), 'must trigger stranded-lock recovery after complete PAM state, not on partial passwordPamConfigured change');
+
+  // Verify ordering: when checkStrandedLock runs, every PAM readiness field is already applied.
+  const observedReadyDuringCheck = [];
+  context.checkStrandedLock = () => {
+    observedReadyDuringCheck.push({
+      ready: context.passwordPamReady(),
+      configured: context.passwordPamConfigured,
+      everLoaded: context.passwordPamEverLoaded,
+      missingConfirmed: context.passwordPamMissingConfirmed,
+      strandedLock: context.strandedLock,
+      strandedLockResolved: context.strandedLockResolved,
+    });
+    events.push('check-stranded-lock');
+  };
+
+  // First-load error must not trigger stranded-lock recovery.
+  context.handlePasswordPamLoadFailed(context.FileViewError.PermissionDenied);
+  assert.equal(observedReadyDuringCheck.length, 0);
+
+  // First valid PAM load must trigger stranded-lock recovery once complete readiness is true.
+  context.handlePasswordPamLoaded('auth required pam_unix.so\n');
+  assert.equal(observedReadyDuringCheck.length, 1);
+  assert.deepEqual(observedReadyDuringCheck[0], {
+    ready: true,
+    configured: true,
+    everLoaded: true,
+    missingConfirmed: false,
+    strandedLock: false,
+    strandedLockResolved: false,
+  });
+  assert.ok(events.includes('stranded-lock-rearm'));
+
+  // Transient error + reload while already ready must not re-trigger stranded-lock recovery.
+  context.handlePasswordPamLoadFailed(context.FileViewError.PermissionDenied);
+  context.handlePasswordPamLoaded('auth required pam_unix.so\n');
+  assert.equal(observedReadyDuringCheck.length, 1);
+
+  // Confirmed invalid PAM followed by recovery reload must trigger stranded-lock recovery again
+  // with missingConfirmed already cleared and everLoaded already restored.
+  context.strandedLock = true;
+  context.strandedLockResolved = true;
+  context.handlePasswordPamLoaded('#%PAM-1.0\n# comment only\n');
+  assert.equal(context.passwordPamReady(), false);
+  assert.equal(context.passwordPamMissingConfirmed, true);
+  assert.equal(observedReadyDuringCheck.length, 1);
+
+  context.handlePasswordPamLoaded('auth required pam_unix.so\n');
+  assert.equal(observedReadyDuringCheck.length, 2);
+  assert.deepEqual(observedReadyDuringCheck[1], {
+    ready: true,
+    configured: true,
+    everLoaded: true,
+    missingConfirmed: false,
+    strandedLock: false,
+    strandedLockResolved: false,
+  });
 });
 
 test('Service.qml uses safe $USER matching, -- for fprintd-list, and valid bash syntax', () => {
